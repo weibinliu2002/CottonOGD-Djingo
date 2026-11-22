@@ -171,3 +171,56 @@
 
 **待验证**：严格单拷贝定义的完整实现细节（来自审查报告，未读后端源码逐行核对）；
 `tf_tree` 路由在线上长期可用性（仅做了一次探测）；第三方登录回调在新域名下的行为。
+
+---
+
+## 7. 2026-11-22 补充：v1 联调复验与大 OG 性能处置
+
+### 7.1 经 dev 代理的 v1 实测
+
+代理路径：`http://localhost:5715/CottonOGD_api/api/v1/orthofinder/...` → 线上后端。
+
+| 端点 | 结果 |
+|---|---|
+| `GET meta/` | 200 JSON，258 物种 |
+| `POST orthogroups/search/`（空 species，any） | 200，`total=121061` |
+| `POST orthogroups/search/`（`og_code` 精确） | 200，`total=1` |
+| `POST orthogroups/members/` | 200，分页字段完整 |
+| `POST genes/orthologs/`（Gano_05G007880.1） | 200，含 partner 与 relation_type |
+| `POST genes/hogs/` | 200，`N42.HOG0000009` |
+| `POST genome-pairs/` | 200，含 `note` 语义提示 |
+| `GET statistics/?type=overall` | 200，258 物种 / 17,412,359 基因 / 121,061 OG |
+| `GET og/<og>/tandem/?include_events=0` | 200，汇总全量 |
+| `GET og/<og>/tree/` | 200 `text/plain` Newick |
+| `GET species/tree/?fmt=newick&include_nodes=0` | 200 `text/plain` Newick |
+
+### 7.2 发现的性能问题与前端处置
+
+**实测**：`orthogroups/detail/` 在**未按物种筛选**时，超大 OG 的全量汇总很慢：
+
+- `OG0000100`（3,328 基因）：96.4 s
+- 40,973 基因的 OG：115.0 s
+- 同一 OG 加 `species` 筛选：0.74 s
+
+前端默认 axios 超时 30 s，直接请求会失败。处置：
+
+1. `OrthogroupAnalysis` 新增 `summary` 属性：抽屉从列表行传入
+   `gene_count / species_count / is_single_copy`，概览立即可见，不再阻塞。
+2. 未选物种且 `gene_count > 1000` 的 OG **不自动**请求 detail；概览显示
+   “加载基因组分布”按钮与耗时提示，用户手动触发。
+3. detail 请求超时放宽到 **180 s**，失败时保留已展示的元数据并提示，不再显示“未找到”。
+4. 详情页深链（无列表行）先用 `orthogroups/search/` 精确取一次元数据，再按同一规则决定是否自动加载。
+5. 新增中英文 i18n：`og_dist_load`、`og_dist_large_hint`、`og_dist_load_failed`。
+
+### 7.3 文档更新
+
+- `docs/API.md` 第 3.3 节已按 v1 契约重写（原“完全无 orthogroup 路由、走 mock”的描述已过时），
+  包含端点映射、筛选参数、分页、语义红线、404 语义与后端待完善项。
+- 本文第 5 节“仍需后端完善”新增：`orthogroups/detail/` 大 OG 全量汇总耗时 90–120 s，
+  建议后端优化或提供分布聚合接口。
+
+### 7.4 仍未验证
+
+- 浏览器画布渲染：本次尝试用内置浏览器打开 `localhost:5715/tools/orthogroup`，
+  工具超时（100 s 无响应）；仅完成 dev server 200、构建与全部 v1 接口 curl 验证。
+  因此 ECharts / Phylocanvas 的实际视觉效果与交互仍需人工在浏览器确认。

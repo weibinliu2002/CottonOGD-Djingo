@@ -430,117 +430,126 @@ const MOCK_FLAGS = {
 
 对应函数：`getGeneExpression(params)`，mock 开关 `MOCK_FLAGS.geneExpression`
 
-### 3.3 同源分析 Orthogroup
+### 3.3 同源分析 Orthogroup（已对接 v1，非 mock）
 
-后端目前**完全没有** orthogroup 相关路由；且 OrthoFinder 在
-`WorkFile/config.yaml` 中 `enabled: false`，仓库内也无任何产物文件。
+> **对接状态（2026-11-22 经 dev 代理实测）**：`/tools/orthogroup` 与
+> `/tools/orthogroup/:og_code` 已全部使用服务器 v1 接口，**无 mock**。
+> 前缀：`/CottonOGD_api/api/v1/orthofinder/`；响应统一为 `{code, message, data}` 信封，
+> 由 `src/utils/http.js` 拦截器解包，页面只拿 `data`。
+>
+> 注意：本文 3.3 旧版的 mock 接口（`/orthogroups/`、`/orthogroups/<id>/`、
+> `/orthogroups/single_copy/`）与 `getOrthogroups/getOrthogroupDetail/getSingleCopyGenes`
+> 函数仍保留在 `src/api/index.ts`（兼容旧代码），但**当前 Orthogroup 页面不再调用**。
+>
+> 语义红线：**同一 OG 的成员不等于互为 Ortholog**。共享 OG 用
+> `orthogroups/search`、`orthogroups/members`、`genome-pairs`；真实直系同源只用
+> `genes/orthologs`。
 
-新增以下三个接口，`/homology` 页面即可从 mock 切到真实数据。
+#### 3.3.1 端点与前端函数映射
 
-#### 3.3.1 orthogroup 列表
+| 方法 | v1 路径（`/CottonOGD_api/api/v1/orthofinder/` 之后） | 前端函数 | 用途 |
+| --- | --- | --- | --- |
+| GET | `meta/` | `getOrthologMeta` | 物种列表（基因组树） |
+| POST | `orthogroups/search/` | `getOrthogroupsBySpecies` | OG 列表/筛选/分页 |
+| POST | `orthogroups/detail/` | `getOrthogroupDetailV2` | OG 概览、基因组分布 |
+| POST | `orthogroups/members/` | `getOgMembers` | 成员平铺分页 |
+| POST | `genes/orthogroups/` | `getOrthologByGene` | 基因 → 所属 OG |
+| POST | `genes/orthologs/` | `getGeneOrthologs` | 基因 → 真实直系同源 |
+| POST | `genes/hogs/` | `getGeneHog` | 基因 → 最深 HOG |
+| POST | `hogs/detail/` | `getHogDetail` | HOG 成员详情 |
+| POST | `genome-pairs/` | `getGenomePair` | 两基因组共享 OG |
+| GET | `species/tree/` | `getSpeciesTree` | 物种树（`fmt=newick`） |
+| GET | `statistics/` | `getOrthofinderStatistics` | 总体/每物种/Ortholog/复制/重叠 |
+| GET | `og/<og>/sequences/` | `getOrthogroupSequence` | OG 序列 FASTA |
+| GET | `og/<og>/msa/` | `getOrthogroupMsa` | MSA FASTA |
+| GET | `og/<og>/tree/` | `getOrthogroupTree` | 基因树 Newick |
+| GET | `og/<og>/tandem/` | `getOrthofinderTandem` | 复制事件（汇总+分页明细） |
 
-| 项 | 值 |
-| --- | --- |
-| URL | `/CottonOGD_api/orthogroups/` |
-| 方法 | GET |
+#### 3.3.2 OG 列表 `POST orthogroups/search/`
 
-**参数**：
-
-| 参数 | 类型 | 必填 | 默认值 | 说明 |
-| --- | --- | --- | --- | --- |
-| `keyword` | string | 否 | — | 匹配 `og_id` 或 `annotation` |
-| `single_copy_only` | boolean | 否 | false | 仅返回单拷贝 orthogroup |
-| `page` | number | 否 | 1 | 页码，从 1 开始 |
-| `page_size` | number | 否 | 20 | 每页条数 |
-
-**响应 data**：
-
-| 字段 | 类型 | 说明 |
+| 参数 | 类型 | 说明 |
 | --- | --- | --- |
-| `list` | `OrthogroupItem[]` | 当前页数据 |
-| `total` | number | 筛选后的总条数（非当前页条数） |
+| `species` | string[] | 物种名；为空时按 OG 元数据浏览 |
+| `mode` | `all` / `any` | `all`=交集（默认），`any`=并集 |
+| `og_code` / `og_code_like` | string | 精确 / 子串模糊（不区分大小写） |
+| `min_genes` / `max_genes` | int | OG 总基因数范围 |
+| `min_species` / `max_species` | int | OG 覆盖物种总数范围 |
+| `min_selected_species` / `max_selected_species` | int | 所选物种内覆盖数范围 |
+| `sort` | `selected_species` / `gene_count` / `species_count` / `og_code` | 字段排序（无方向参数） |
+| `limit` / `offset` | int | 默认 50 / 0，`limit` 最大 500 |
 
-`OrthogroupItem`：
+响应 `data`：`{found, mode, species, filters, total, limit, offset, has_more, orthogroups[]}`；
+每行 `{og_code, species_count, selected_species_count, gene_count, is_single_copy}`。
 
-| 字段 | 类型 | 说明 |
+**单拷贝的严格定义**：覆盖全部物种且每个物种恰好 1 个基因
+（`species_count == gene_count == 物种总数`）。当前数据该值为 **0**，页面按实际值展示。
+前端勾选“仅单拷贝”时用 `min_species=max_species=min_genes=max_genes=物种总数` 表达该定义
+（后端无 `is_single_copy` 筛选参数）。
+
+#### 3.3.3 OG 详情与成员分页
+
+- `POST orthogroups/detail/`：`{og_code, species?, include_genes?}`。
+  返回 `{found, og_code, species_count, selected_species_count, gene_count,[...], species_members[]}`；
+  `include_genes=0` 时不返回 `genes`。
+  **性能实测（2026-11-22）**：未按物种筛选时，超大 OG 的全量汇总需 90–120 s
+  （3,328 基因的 `OG0000100` 约 96 s；40,973 基因的 OG 约 115 s）；
+  按 `species` 筛选时 <1 s。前端对大 OG（>1,000 基因）改为手动加载分布并放宽超时到 180 s。
+- `POST orthogroups/members/`：`{og_code, species?, limit?, offset?}`，
+  返回 `{found, og_code, members[], total, limit, offset, has_more}`，
+  每行 `{species, display_name, ortho_gene, genemaster_geneid}`，排序固定 `species, geneid`。
+- `POST genes/orthogroups/`：基因 → 所属 OG（保留原有能力）。
+
+#### 3.3.4 直系同源 / HOG / 共享 OG
+
+- `POST genes/orthologs/`：`{geneid, species?, partner_species?, og_code?}`。
+  返回 `{query_gene, found, partner_species, results:[{species, orthogroups:[{og_code, partners:[{species, genes, query_gene_count, partner_gene_count, relation_type}]}]}]}`。
+  **这是唯一可信的 Ortholog 接口**，数据来自 OrthoFinder `Orthologues/` 输出。
+- `POST genes/hogs/`：`{geneid, species?}` → `{query_gene, found, hogs:[{species, hog_id, node, og_code, parent_clade, species_count, gene_count}]}`。
+- `POST hogs/detail/`：`{hog_id}` → `{found, hog_id, node, og_code, parent_clade, species_count, gene_count, members[]}`。
+  **实测差异**：服务器文档写 `hog_code`，实现读取 `hog_id`；前端按 `hog_id` 传参。
+- `POST genome-pairs/`：`{genome_a, genome_b, og_code?, limit?, offset?}`，
+  返回“同属一个 OG 的成员”（`relationship: shared_orthogroup_members`），**不是 Ortholog 对**；
+  响应含 `note` 说明，UI 必须按“共享 OG”文案展示。
+
+#### 3.3.5 序列 / MSA / 基因树 / 复制事件
+
+| 端点 | 成功 | 失败与前端处理 |
 | --- | --- | --- |
-| `og_id` | string | OrthoFinder 风格 ID，如 `OG0000001` |
-| `species_count` | number | 含该簇的物种数 |
-| `gene_count` | number | 簇内基因总数 |
-| `is_single_copy` | boolean | 是否单拷贝 |
-| `annotation` | string \| undefined | 代表性功能注释 |
+| `GET og/<og>/sequences/` | `text/plain` FASTA | 404 空体 → “暂未就绪” |
+| `GET og/<og>/msa/` | `text/plain` FASTA | 404 空体 → “暂未就绪”；大 OG 手动加载/下载 |
+| `GET og/<og>/tree/` | `text/plain` Newick | 404 JSON → “该 OG 暂无基因树” |
+| `GET og/<og>/tandem/` | JSON 汇总 + `events` 分页 | 无事件返回 `{}` |
 
-```json
-{
-  "code": 0,
-  "message": "",
-  "data": {
-    "list": [
-      {
-        "og_id": "OG0000001",
-        "species_count": 1,
-        "gene_count": 2,
-        "is_single_copy": false,
-        "annotation": "示例功能注释 1"
-      }
-    ],
-    "total": 24
-  }
-}
-```
+`tandem` 参数：`limit`（默认 2000，1–5000）、`offset`、`include_events=0/1`；
+汇总字段 `by_type`、`species`、`total_events` 始终全量，`events` 明细按页取。
 
-对应函数：`getOrthogroups(params)`，mock 开关 `MOCK_FLAGS.orthogroups`
+基因树/MAS 复用 `PhylocanvasViewer` / `MsaViewer`，未更换组件；基因树支持搜索高亮、
+缩放/平移/适配、SVG/PNG/Newick 导出。
 
-#### 3.3.2 orthogroup 明细
+#### 3.3.6 统计 `GET statistics/`
 
-| 项 | 值 |
-| --- | --- |
-| URL | `/CottonOGD_api/orthogroups/<og_id>/` |
-| 方法 | GET |
-
-**响应 data**：`OrthogroupDetail | null`（未找到时为 `null`，且 `code` 仍为 0）
-
-| 字段 | 类型 | 说明 |
+| 参数 | 取值 | 说明 |
 | --- | --- | --- |
-| `og_id` | string | 同源簇编号 |
-| `species_count` | number | 物种数 |
-| `gene_count` | number | 基因数 |
-| `is_single_copy` | boolean | 是否单拷贝 |
-| `annotation` | string \| undefined | 功能注释 |
-| `genes` | `OrthogroupGene[]` | 簇内基因 |
+| `type` | `overall`（默认）/ `per_species` / `orthologs` / `duplications` / `species_overlaps` | |
+| `kind` | `one-to-one` / `one-to-many` / `many-to-one` / `many-to-many` / `totals` | `type=orthologs` |
+| `species_a` / `species_b` | 物种名 | 指定时只返回 `value`，不返回 258×258 矩阵 |
+| `scope` | `orthogroup` / `species_node` | `type=duplications` |
+| `og_code` | OG | `scope=orthogroup` 时可用 |
 
-`OrthogroupGene`：`{ gene_id: string, genome_id: string, species?: string }`
+- 统计直接读取 `Comparative_Genomics_Statistics/*.tsv`，前端不重算；
+- `Number of single-copy orthogroups` 为 **0**，原样展示；
+- `species_overlaps` 当前运行未生成文件，返回 `available: false`，前端明确提示不可用；
+- 复制事件全量 `rows` 无分页，前端只展开前 200 行并提示总数。
 
-```json
-{
-  "code": 0,
-  "message": "",
-  "data": {
-    "og_id": "OG0000008",
-    "species_count": 4,
-    "gene_count": 4,
-    "is_single_copy": true,
-    "annotation": "示例功能注释 8",
-    "genes": [
-      { "gene_id": "Ghir_0000008_001", "genome_id": "G.hirsutumAD1_TM-1_HAU_v1.1", "species": "G.hirsutumAD1" }
-    ]
-  }
-}
-```
+#### 3.3.7 已确认的后端待完善项
 
-对应函数：`getOrthogroupDetail(ogId)`
-
-#### 3.3.3 单拷贝 orthogroup
-
-| 项 | 值 |
-| --- | --- |
-| URL | `/CottonOGD_api/orthogroups/single_copy/` |
-| 方法 | GET |
-| 参数 | `limit?`（默认 20） |
-
-**响应 data**：`SingleCopyGene[]`，即 `{ og_id: string, genes: OrthogroupGene[] }`
-
-对应函数：`getSingleCopyGenes(params)`
+1. `hogs/detail/` 文档参数名 `hog_code` 与实现 `hog_id` 不一致。
+2. `orthogroups/detail/` 未按物种筛选时对大 OG 极慢（90–120 s），建议后端优化或提供分布聚合接口。
+3. 基因级接口只认带转录本后缀的 OrthoFinder ID（如 `.1`），前端已用 `resolveOrthoGeneId` 归一；
+   建议后端文档明确该规则。
+4. `duplications` 全量 `rows`（8 万余 OG）无分页。
+5. `species_overlaps` 文件未生成。
+6. 统计错误码不一致（未知 `type` 40002、未知 `kind` 40401、未知 `scope` 静默回退）。
 
 ### 3.4 变异与 GWAS（Variome）
 
