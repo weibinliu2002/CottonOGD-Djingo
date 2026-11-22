@@ -229,10 +229,13 @@ function coveragePercent(row: OrthologOrthogroup): number {
 // ============ OG 抽屉（当前页内查看详情） ============
 const drawerVisible = ref(false)
 const drawerOgCode = ref('')
+/** 列表行元数据：抽屉概览无需等待 detail 接口即可显示 */
+const drawerSummary = ref<OrthologOrthogroup | null>(null)
 
-function openOgDrawer(ogCode: string): void {
+function openOgDrawer(ogCode: string, summary?: OrthologOrthogroup): void {
   if (!ogCode) return
   drawerOgCode.value = ogCode
+  drawerSummary.value = summary ?? null
   drawerVisible.value = true
 }
 
@@ -524,11 +527,11 @@ onMounted(async () => {
                 size="small"
                 :row-class-name="() => 'is-clickable'"
                 @sort-change="handleSortChange"
-                @row-click="(row: OrthologOrthogroup) => openOgDrawer(row.og_code)"
+                @row-click="(row: OrthologOrthogroup) => openOgDrawer(row.og_code, row)"
               >
                 <el-table-column :label="t('og_code')" prop="og_code" min-width="170" sortable="custom">
                   <template #default="scope">
-                    <a class="og-link" @click.stop="openOgDrawer(scope.row.og_code)">{{ scope.row.og_code }}</a>
+                    <a class="og-link" @click.stop="openOgDrawer(scope.row.og_code, scope.row)">{{ scope.row.og_code }}</a>
                   </template>
                 </el-table-column>
                 <el-table-column
@@ -581,7 +584,7 @@ onMounted(async () => {
                 </el-table-column>
                 <el-table-column :label="t('og_actions')" width="150" align="center">
                   <template #default="scope">
-                    <el-button link type="primary" size="small" @click.stop="openOgDrawer(scope.row.og_code)">
+                    <el-button link type="primary" size="small" @click.stop="openOgDrawer(scope.row.og_code, scope.row)">
                       {{ t('og_open_panel') }}
                     </el-button>
                     <el-button link type="primary" size="small" @click.stop="openOgDetailPage(scope.row.og_code)">
@@ -740,6 +743,7 @@ onMounted(async () => {
         v-if="drawerOgCode"
         :og-code="drawerOgCode"
         :species-filter="selectedSpecies"
+        :summary="drawerSummary"
         compact
       />
     </el-drawer>

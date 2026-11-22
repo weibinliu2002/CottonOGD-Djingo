@@ -44,6 +44,22 @@
           />
 
           <h4 class="oga-subhead">{{ t('og_genome_distribution') }}</h4>
+          <el-alert
+            v-if="distError"
+            class="oga-alert"
+            type="warning"
+            :title="distError"
+            show-icon
+            :closable="false"
+          />
+          <div v-if="!speciesDist.length && !detailLoading" class="oga-toolbar">
+            <el-button size="small" :loading="detailLoading" @click="loadDetail">
+              {{ t('og_dist_load') }}
+            </el-button>
+            <span class="oga-toolbar__meta">
+              {{ t('og_dist_large_hint', { n: detail.gene_count }) }}
+            </span>
+          </div>
           <div v-show="speciesDist.length" ref="distRef" class="oga-chart" />
           <el-table
             :data="speciesDist"
@@ -449,6 +465,7 @@ import {
   getHogDetail,
   getOgMembers,
   getOrthofinderTandem,
+  getOrthogroupsBySpecies,
   getOrthogroupDetailV2,
   getOrthogroupMsa,
   getOrthogroupSequence,
@@ -471,6 +488,11 @@ const props = defineProps<{
   speciesFilter?: string[]
   /** 抽屉内更紧凑的排版 */
   compact?: boolean
+  /**
+   * 列表行已有的 OG 元数据。提供后概览立即可见，无需等待 detail 接口；
+   * 未提供时（如详情页深链）先用 orthogroups/search 精确取一次元数据。
+   */
+  summary?: OrthologOrthogroup | null
 }>()
 
 const { t } = useI18n()
@@ -482,6 +504,7 @@ const activeTab = ref('overview')
 // ==================== 概览 ====================
 const detailLoading = ref(false)
 const detailError = ref('')
+const distError = ref('')
 const detail = ref<OrthologOrthogroup | null>(null)
 
 /** 各物种成员数（include_genes=0 时后端仍返回 species_members 的 n） */
@@ -523,28 +546,43 @@ function handleResize(): void {
   distChart?.resize()
 }
 
+/**
+ * 加载 OG 详情（用于基因组分布）。
+ *
+ * 性能事实（2026-11-22 实测）：未按物种筛选时，后端汇总全部成员在超大 OG 上
+ * 需要 90–120 s（3,328 基因的 OG0000100 ≈ 96 s）；按物种筛选 <1 s。
+ * 因此大 OG 不自动调用，改由用户手动触发并放宽超时；已有 summary 时先展示元信息。
+ */
 async function loadDetail(): Promise<void> {
   detailLoading.value = true
-  detailError.value = ''
-  detail.value = null
+  distError.value = ''
   try {
     const data = await getOrthogroupDetailV2(props.ogCode, {
       species: speciesFilter.value.length ? speciesFilter.value : undefined,
-      // 大 OG 只取物种与计数；成员统一走 og_members 分页
+      // 只取物种与计数；成员统一走 og_members 分页
       includeGenes: false,
+      timeoutMs: 180_000,
     })
     if (!data) {
-      detailError.value = t('ortholog_not_found')
+      distError.value = t('og_dist_load_failed')
       return
     }
-    detail.value = data
+    // 合并而非整体替换：保留 summary 中已有的元数据
+    detail.value = { ...(detail.value ?? ({} as OrthologOrthogroup)), ...data }
     await nextTick()
     renderDistribution()
   } catch {
-    detailError.value = t('ortholog_not_found')
+    distError.value = t('og_dist_load_failed')
   } finally {
     detailLoading.value = false
   }
+}
+
+/** 概览所需的“是否需要自动加载全量分布”判断：小于阈值或已按物种筛选时自动加载 */
+const AUTO_DETAIL_GENE_LIMIT = 1000
+function shouldAutoLoadDetail(): boolean {
+  if (speciesFilter.value.length) return true
+  return (detail.value?.gene_count ?? 0) <= AUTO_DETAIL_GENE_LIMIT
 }
 
 // ==================== 成员（og_members 分页） ====================
@@ -883,7 +921,26 @@ function resetAll(): void {
 
 async function initialize(): Promise<void> {
   resetAll()
-  await loadDetail()
+  // 1) 先用列表行/精确检索得到的元数据立即渲染概览
+  if (props.summary) {
+    detail.value = { ...props.summary, species_members: props.summary.species_members ?? [] }
+  } else {
+    const res = await getOrthogroupsBySpecies({ og_code: props.ogCode, limit: 1 })
+    const row =
+      (res.orthogroups ?? []).find((o) => o.og_code === props.ogCode) ??
+      (res.orthogroups ?? [])[0]
+    if (row) {
+      detail.value = { ...row, species_members: row.species_members ?? [] }
+    }
+  }
+  if (!detail.value) {
+    detailError.value = t('ortholog_not_found')
+    return
+  }
+  // 2) 小 OG 或已按物种筛选时自动加载基因组分布；大 OG 由用户手动加载
+  if (shouldAutoLoadDetail()) {
+    await loadDetail()
+  }
 }
 
 watch(() => props.ogCode, () => { void initialize() })

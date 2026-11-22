@@ -1287,6 +1287,12 @@ export async function getOrthogroupDetailV2(
     species?: string[]
     /** 传 0 时只返回物种与计数，不返回 genes（大 OG 推荐） */
     includeGenes?: boolean
+    /**
+     * 请求超时（毫秒）。实测：未按物种筛选时，后端汇总超大 OG 的全部成员可能耗时
+     * 90–120 s（如 3,328 基因的 OG0000100 约 96 s）；按物种筛选时 <1 s。
+     * 调用方对大 OG 应改为手动加载并放宽超时。
+     */
+    timeoutMs?: number
   },
 ): Promise<OrthologOrthogroup | null> {
   try {
@@ -1296,6 +1302,7 @@ export async function getOrthogroupDetailV2(
     const res = await httpInstance.post(
       '/CottonOGD_api/api/v1/orthofinder/orthogroups/detail/',
       body,
+      { timeout: options?.timeoutMs ?? 30_000 },
     ) as unknown as OrthologOrthogroup & { found: boolean; selected_species_count?: number | null }
     // 后端 found:true 但 orthogroup 为空对象时也视为未命中
     if (res && res.found && (res.og_code || (res.species_members && res.species_members.length))) {
