@@ -32,27 +32,28 @@
     
     <!-- 结果显示 -->
     <div v-else>
-      <!-- 图表区域 -->
-      <template v-for="(imageData, category) in plotImages" :key="category">
-        <el-card v-if="imageData" class="mb-4">
+      <!-- 图表区域：ECharts 柱状图 + 富集气泡图；后端图片仅兜底 -->
+      <template v-for="cat in CATEGORIES" :key="'plot-'+cat">
+        <el-card v-if="(allResults[cat]?.results?.length || 0) > 0" class="mb-4">
           <template #header>
-            <div class="card-header">
-              <span>
-                <span v-if="category === 'MF'">{{ t('molecular_function') }}</span>
-                <span v-else-if="category === 'BP'">{{ t('biological_process') }}</span>
-                <span v-else-if="category === 'CC'">{{ t('cellular_component') }}</span>
-                {{ t('enrichment_plot') }}
-              </span>
-            </div>
+            <span>
+              <span v-if="cat === 'MF'">{{ t('molecular_function') }}</span>
+              <span v-else-if="cat === 'BP'">{{ t('biological_process') }}</span>
+              <span v-else-if="cat === 'CC'">{{ t('cellular_component') }}</span>
+              {{ t('enrichment_plot') }}
+            </span>
           </template>
-          <div class="text-center">
-            <el-image
-              :src="'data:image/png;base64,' + imageData"
-              :alt="t('go_enrichment_plot')"
-              fit="contain"
-              class="w-full"
-            />
+          <div v-if="plotImages[cat]" class="text-center mb-3">
+            <el-image :src="'data:image/png;base64,' + plotImages[cat]" :alt="t('go_enrichment_plot')" fit="contain" class="w-full" />
           </div>
+          <el-row :gutter="16">
+            <el-col :xs="24" :lg="12">
+              <div :ref="(el:any)=>{barChartRefs[cat].value=el}" style="width:100%;height:380px;"></div>
+            </el-col>
+            <el-col :xs="24" :lg="12">
+              <div :ref="(el:any)=>{bubbleChartRefs[cat].value=el}" style="width:100%;height:380px;"></div>
+            </el-col>
+          </el-row>
         </el-card>
       </template>
       
@@ -141,7 +142,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, inject, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, inject, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useEnrichmentStore } from '@/stores/modules/enrichment'
@@ -167,12 +168,13 @@ const allResults = ref<Record<string, any>>({
   CC: { results: [], total: 0 }
 })
 
-// 图表数据
-const plotImages = ref<Record<string, string | null>>({
-  BP: null,
-  MF: null,
-  CC: null
-})
+// 后端图片兜底（v1 当前不返回 plot_images，保留兼容）
+const plotImages = ref<Record<string, string | null>>({ BP: null, MF: null, CC: null })
+// ECharts 图表实例
+const barChartRefs: Record<string, any> = { BP: ref<HTMLElement|null>(null), MF: ref<HTMLElement|null>(null), CC: ref<HTMLElement|null>(null) }
+const bubbleChartRefs: Record<string, any> = { BP: ref<HTMLElement|null>(null), MF: ref<HTMLElement|null>(null), CC: ref<HTMLElement|null>(null) }
+const barCharts: Record<string, any> = { BP: null, MF: null, CC: null }
+const bubbleCharts: Record<string, any> = { BP: null, MF: null, CC: null }
 
 const hasResults = ref(true)
 const isLoading = ref(false)
@@ -180,6 +182,7 @@ const errorMessage = ref('')
 
 // 使用配置好的axios实例
 import axios from '@/utils/http.js'
+import echarts from '@/utils/echarts'
 import { useEnhancedTable } from '@/composables/core/useEnhancedTable'
 import type { ExportColumn } from '@/utils/exportTable'
 
@@ -228,6 +231,7 @@ watch(perPage, (size) => {
     tables[c].pageSize = size
   })
 })
+watch(allResults, () => renderAllCharts(), { deep: true })
 
 /** 导出列定义（三类共用） */
 const goExportColumns: ExportColumn<EnrichRow>[] = [
@@ -373,9 +377,81 @@ const handleCurrentChange = (category: string, page: number) => {
   currentPages.value[category] = page
 }
 
+// ==================== ECharts 柱状图 + 富集气泡图 ====================
+/** 取某类前 N 条显著结果（按 corrected_p_value 升序） */
+function topRows(category: string, n = 15): any[] {
+  const rows = (allResults.value[category]?.results ?? []) as any[]
+  return [...rows]
+    .sort((a, b) => Number(a.corrected_p_value ?? a.p_value ?? 1) - Number(b.corrected_p_value ?? b.p_value ?? 1))
+    .slice(0, n)
+}
+
+function rowName(row: any): string {
+  return String(row?.description?.name ?? row?.description?.definition ?? row?.go_id ?? row?.pathway_id ?? '')
+}
+
+function renderCategoryCharts(category: string): void {
+  const rowsAll = (allResults.value[category]?.results ?? []) as any[]
+  const rows = [...rowsAll]
+    .sort((a, b) => Number(a.corrected_p_value ?? a.p_value ?? 1) - Number(b.corrected_p_value ?? b.p_value ?? 1))
+    .slice(0, 15)
+    .reverse() // 横向 y 轴从下到上，反转后显著项在顶部
+  const barEl = barChartRefs[category]?.value as HTMLElement | null
+  const bubbleEl = bubbleChartRefs[category]?.value as HTMLElement | null
+  const rowName = (r: any) => String(r?.description?.name ?? r?.description?.definition ?? r?.go_id ?? r?.pathway_id ?? '')
+  const qValue = (r: any) => { const q = Number(r?.corrected_p_value ?? r?.p_value ?? 1); return Number.isFinite(q) && q > 0 ? q : 1e-300 }
+  const geneRatioNum = (r: any) => { const [a,b]=String(r?.gene_ratio||'0/1').split('/'); return Number(a)/Math.max(1,Number(b)) }
+  const names = rows.map(rowName)
+  const qvals = rows.map(qValue)
+  const minQ = Math.min(...qvals, 1), maxQ = Math.max(...qvals, minQ)
+
+  // clusterProfiler barplot: y=Term, x=Count, fill=p.adjust
+  if (rows.length && barEl) {
+    if (!barCharts[category]) barCharts[category] = echarts.init(barEl)
+    barCharts[category].setOption({
+      title: { text: 'Barplot', left: 'center', textStyle: { fontSize: 13 } },
+      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (ps:any)=>{ const p=Array.isArray(ps)?ps[0]:ps; const r=rows[p.dataIndex]; return `${rowName(r)}<br/>Count: ${r.gene_count}<br/>GeneRatio: ${r.gene_ratio}<br/>p.adjust: ${qValue(r).toExponential(3)}` } },
+      grid: { left: 220, right: 80, top: 32, bottom: 40 },
+      xAxis: { type: 'value', name: 'Count', nameLocation: 'middle', nameGap: 28 },
+      yAxis: { type: 'category', data: names, axisLabel: { fontSize: 11, width: 200, overflow: 'truncate' } },
+      visualMap: { min: minQ, max: maxQ, orient: 'vertical', right: 0, top: 'center', text: ['p.adjust',''], dimension: 1, inRange: { color: ['#d73027','#fc8d59','#4575b4'] }, formatter: (v:number)=>Number(v).toExponential(1) },
+      series: [{ type: 'bar', data: rows.map((r)=>[Number(r.gene_count ?? 0), qValue(r)]), barMaxWidth: 18 }],
+    }, true)
+  } else if (barCharts[category]) { barCharts[category].clear() }
+
+  // clusterProfiler dotplot: x=GeneRatio, y=Term, size=Count, color=p.adjust
+  if (rows.length && bubbleEl) {
+    if (!bubbleCharts[category]) bubbleCharts[category] = echarts.init(bubbleEl)
+    const counts = rows.map((r)=>Number(r.gene_count ?? r.genes?.length ?? 0))
+    const minC = Math.min(...counts,1), maxC=Math.max(...counts,minC)
+    const sizeFor = (c:number)=>8 + 22*(maxC===minC?0.5:(c-minC)/(maxC-minC))
+    bubbleCharts[category].setOption({
+      title: { text: 'Dotplot', left: 'center', textStyle: { fontSize: 13 } },
+      tooltip: { formatter: (p:any)=>{ const r=rows[p.dataIndex]; return `${rowName(r)}<br/>GeneRatio: ${r.gene_ratio}<br/>Count: ${r.gene_count}<br/>p.adjust: ${qValue(r).toExponential(3)}` } },
+      grid: { left: 220, right: 90, top: 32, bottom: 40 },
+      xAxis: { type: 'value', name: 'GeneRatio', nameLocation: 'middle', nameGap: 28, min: 0 },
+      yAxis: { type: 'category', data: names, axisLabel: { fontSize: 11, width: 200, overflow: 'truncate' } },
+      visualMap: { min: minQ, max: maxQ, orient: 'vertical', right: 0, top: 'center', text: ['p.adjust',''], dimension: 2, inRange: { color: ['#d73027','#fc8d59','#4575b4'] }, formatter: (v:number)=>Number(v).toExponential(1) },
+      series: [{ type: 'scatter', symbolSize: (val:any)=>sizeFor(Number(val[1])), data: rows.map((r)=>[geneRatioNum(r), Number(r.gene_count ?? 0), qValue(r)]) }],
+    }, true)
+  } else if (bubbleCharts[category]) { bubbleCharts[category].clear() }
+}
+
+function renderAllCharts(): void {
+  nextTick(() => { for (const c of CATEGORIES) renderCategoryCharts(c) })
+}
+
+const handleResize = () => { for (const c of CATEGORIES) { barCharts[c]?.resize(); bubbleCharts[c]?.resize() } }
+window.addEventListener('resize', handleResize)
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', handleResize)
+  for (const c of CATEGORIES) { barCharts[c]?.dispose(); bubbleCharts[c]?.dispose() }
+})
+
 // 生命周期
 onMounted(async () => {
   await fetchResults()
+  renderAllCharts()
 })
 </script>
 

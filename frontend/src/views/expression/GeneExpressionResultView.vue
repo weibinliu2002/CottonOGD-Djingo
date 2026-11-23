@@ -66,69 +66,53 @@
         </el-card>
         
 
-        <el-card class="mb-4">
+                <el-card class="mb-4">
           <template #header>
             <div class="d-flex justify-content-between align-items-center">
               <span>{{ t('expression_level_visualization') }}</span>
               <div>
-                <el-button type="primary" size="small" @click="regenerateHeatmap" :loading="heatmapLoading">
+                <el-button type="primary" size="small" @click="renderHeatmap">
                   <el-icon><Refresh /></el-icon> {{ t('regenerate') }}
                 </el-button>
-                <el-button type="primary" size="small" @click="downloadHeatmap" v-if="heatmapImage">
+                <el-button type="primary" size="small" @click="downloadHeatmap" :disabled="!hasHeatmapData">
                   <el-icon><Download /></el-icon> {{ t('download_image') }}
                 </el-button>
               </div>
             </div>
           </template>
-          
-          <!-- 热图控制面板 -->
+
           <el-collapse class="heatmap-controls mb-3" v-model="activeCollapseItems">
             <el-collapse-item :title="t('heatmap_settings')" name="1">
-              <el-form :model="heatmapConfig" label-position="left" label-width="120px" size="small">
+              <el-form :model="heatmapConfig" label-position="left" label-width="140px" size="small">
                 <el-row :gutter="20">
                   <el-col :span="8">
                     <el-form-item :label="t('low_color')">
-                      <el-color-picker v-model="heatmapConfig.lowColor" show-alpha />
+                      <el-color-picker v-model="heatmapConfig.lowColor" />
                     </el-form-item>
                   </el-col>
                   <el-col :span="8">
                     <el-form-item :label="t('mid_color')">
-                      <el-color-picker v-model="heatmapConfig.midColor" show-alpha />
+                      <el-color-picker v-model="heatmapConfig.midColor" />
                     </el-form-item>
                   </el-col>
                   <el-col :span="8">
                     <el-form-item :label="t('high_color')">
-                      <el-color-picker v-model="heatmapConfig.highColor" show-alpha />
+                      <el-color-picker v-model="heatmapConfig.highColor" />
                     </el-form-item>
                   </el-col>
                 </el-row>
                 <el-row :gutter="20">
-                  <!--<el-col :span="12">
-                    <el-form-item :label="t('font_family')">
-                      <el-select v-model="heatmapConfig.fontFamily" class="w-full">
-                        <el-option label="Arial" value="Arial" />
-                        <el-option label="Times New Roman" value="Times New Roman" />
-                        <el-option label="Helvetica" value="Helvetica" />
-                        <el-option label="SimSun" value="SimSun" />
-                        <el-option label="Microsoft YaHei" value="Microsoft YaHei" />
-                      </el-select>
-                    </el-form-item>
-                  </el-col>-->
                   <el-col :span="12">
                     <el-form-item :label="t('font_size')">
                       <el-slider v-model="heatmapConfig.fontSize" :min="8" :max="24" :step="1" show-stops />
                     </el-form-item>
                   </el-col>
-                </el-row>
-                <el-row :gutter="20">
-                  <el-col :span="12">
+                  <el-col :span="6">
                     <el-form-item :label="t('use_log2')">
                       <el-switch v-model="heatmapConfig.useLog2" />
                     </el-form-item>
                   </el-col>
-                </el-row>
-                <el-row :gutter="20">
-                  <el-col :span="12">
+                  <el-col :span="6">
                     <el-form-item label="Show Values">
                       <el-switch v-model="heatmapConfig.showValues" />
                     </el-form-item>
@@ -147,24 +131,16 @@
               </el-form>
             </el-collapse-item>
           </el-collapse>
-          
-          <div v-if="heatmapImage" class="heatmap-container mt-3" style="overflow: auto; width: 100%; max-height: 600px; border: 1px solid #e4e7ed; border-radius: 4px;">
-            <div style="min-width: 800px; min-height: 500px; display: flex; justify-content: center; align-items: center;">
-              <el-image
-                :src="`data:image/png;base64,${heatmapImage}`"
-                :alt="t('gene_expression_heatmap')"
-                fit="contain"
-                style="max-width: none; max-height: none;"
-              />
+
+          <div v-if="hasHeatmapData" class="heatmap-container mt-3">
+            <div ref="heatmapChartRef" class="heatmap-echarts" />
+          </div>
+          <div v-else-if="heatmapImage" class="heatmap-container mt-3" style="overflow:auto;width:100%;max-height:600px;border:1px solid #e4e7ed;border-radius:4px;">
+            <div style="min-width:800px;min-height:500px;display:flex;justify-content:center;align-items:center;">
+              <el-image :src="`data:image/png;base64,${heatmapImage}`" :alt="t('gene_expression_heatmap')" fit="contain" style="max-width:none;max-height:none;" />
             </div>
           </div>
-          <el-alert
-            v-else-if="visualizationData.length > 0"
-            type="info"
-            :title="t('no_heatmap_image_available')"
-            show-icon
-            class="mt-3"
-          />
+          <el-alert v-else type="info" :title="t('no_heatmap_image_available')" show-icon class="mt-3" />
         </el-card>
 
         
@@ -191,15 +167,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, computed, watch, nextTick } from 'vue'
+import { ref, onMounted, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import httpInstance from '@/utils/http.js'
-import { Download } from '@element-plus/icons-vue'
-// @ts-ignore - heatmap.js doesn't have proper type definitions
-import heatmap from 'heatmap.js'
+import { Download, Refresh } from '@element-plus/icons-vue'
+import echarts from '@/utils/echarts'
 import { useGeneExpressionStore } from '@/stores/modules/expression'
-import { Refresh } from '@element-plus/icons-vue'
 
 const { t } = useI18n()
 
@@ -213,11 +186,11 @@ const geneList = ref('')
 const selectedTissue = ref('')
 const currentPage = ref(1)
 const total = ref(0)
-const heatmapContainer = ref<HTMLElement | null>(null) // 保留用于下载功能
-const hoverInfo = ref<{ gene: string; tissue: string; value: number } | null>(null)
+const heatmapChartRef = ref<HTMLElement | null>(null)
+let heatmapChart: ReturnType<typeof echarts.init> | null = null
 const heatmapLoading = ref(false)
 
-// 热图配置
+// 热图配置（保留原有字段：useLog2 / showValues / valueType / 颜色）
 const heatmapConfig = ref({
   lowColor: '#0000FF',
   midColor: '#00FF00',
@@ -226,7 +199,7 @@ const heatmapConfig = ref({
   fontSize: 12,
   useLog2: false,
   showValues: false,
-  valueType: 'original' // 'original' 或 'log2'
+  valueType: 'original' as 'original' | 'log2',
 })
 
 // 折叠面板默认展开
@@ -332,98 +305,81 @@ const tissues = computed(() => {
 // 总页数
 const totalPages = computed(() => Math.ceil(total.value / perPage.value))
 
-// 可视化数据
-const visualizationData = computed(() => {
-  // 确保 results.value 是一个数组
-  if (!Array.isArray(results.value)) {
-    return []
-  }
-  
-  return results.value.map(item => ({
-    gene_id: item.geneid || item.gene_id,
-    expression: item
-  }))
-})
+const handlePerPageChange = () => { currentPage.value = 1 }
+const changePage = (page: number) => { currentPage.value = page }
 
+const hasHeatmapData = computed(() => Array.isArray(results.value) && results.value.length > 0 && tissues.value.length > 0)
 
-
-// 处理每页显示条数变更（前端分页，不重新请求）
-const handlePerPageChange = () => {
-  currentPage.value = 1
-  // 不需要重新请求，只更新分页显示
+function heatmapRawValue(row: any, tissue: string): number | null {
+  const v = row?.[tissue]
+  if (v === null || v === undefined || v === '' || v === 'NA') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
 }
 
-// 切换页面（前端分页，不重新请求）
-const changePage = (page: number) => {
-  currentPage.value = page
-  // 不需要重新请求，只更新分页显示
+function renderHeatmap(): void {
+  if (!heatmapChartRef.value || !hasHeatmapData.value) return
+  if (!heatmapChart) heatmapChart = echarts.init(heatmapChartRef.value)
+  const genes = (results.value || []).map((r: any) => String(r.geneid || r.gene_id || ''))
+  const tissueNames = tissues.value.map((t: { value: string; label: string }) => t.label || t.value)
+  const tissueKeys = tissues.value.map((t: { value: string; label: string }) => t.value)
+  const data: Array<[number, number, number | null, number | null]> = []
+  let min = Infinity, max = -Infinity
+  results.value.forEach((row: any, yi: number) => {
+    tissueKeys.forEach((tk: string, xi: number) => {
+      const raw = heatmapRawValue(row, tk)
+      const plot = raw == null ? null : (heatmapConfig.value.useLog2 ? Math.log2(raw + 1) : raw)
+      if (plot != null) { if (plot < min) min = plot; if (plot > max) max = plot }
+      data.push([xi, yi, plot, raw])
+    })
+  })
+  if (!Number.isFinite(min)) { min = 0; max = 1 }
+  if (min === max) max = min + 1
+  const showValues = heatmapConfig.value.showValues
+  const valueType = heatmapConfig.value.valueType
+  heatmapChart.setOption({
+    tooltip: {
+      formatter: (p: any) => {
+        const [xi, yi, , raw] = p.value as [number, number, number | null, number | null]
+        const g = genes[yi] ?? ''; const ti = tissueNames[xi] ?? ''
+        const rawTxt = raw == null ? 'NA' : Number(raw).toFixed(4)
+        const logTxt = raw == null ? 'NA' : Math.log2(Number(raw) + 1).toFixed(4)
+        return `${g}<br/>${ti}<br/>FPKM: ${rawTxt}<br/>log2(FPKM+1): ${logTxt}`
+      },
+    },
+    grid: { left: 130, right: 50, top: 70, bottom: 90 },
+    xAxis: { type: 'category', data: tissueNames, axisLabel: { rotate: 45, fontSize: heatmapConfig.value.fontSize } },
+    yAxis: { type: 'category', data: genes, axisLabel: { fontSize: heatmapConfig.value.fontSize } },
+    visualMap: {
+      min, max, calculable: true, orient: 'horizontal', left: 'center', bottom: 10,
+      inRange: { color: [heatmapConfig.value.lowColor, heatmapConfig.value.midColor, heatmapConfig.value.highColor] },
+    },
+    series: [{
+      type: 'heatmap',
+      data: data.map(([x, y, plot, raw]) => [x, y, plot == null ? '-' : plot, raw]),
+      label: {
+        show: showValues,
+        fontSize: Math.max(8, heatmapConfig.value.fontSize - 2),
+        formatter: (p: any) => {
+          const raw = p.value?.[3]
+          if (raw == null) return ''
+          const v = valueType === 'log2' ? Math.log2(Number(raw) + 1) : Number(raw)
+          return Number(v).toFixed(2)
+        },
+      },
+      emphasis: { itemStyle: { shadowBlur: 8, shadowColor: 'rgba(0,0,0,0.35)' } },
+    }],
+  }, true)
 }
 
-// 热图相关功能已迁移到后端，前端不再需要绘制热图
-// 使用后端生成的热图图片进行展示
-
-// 重新生成热图
-const regenerateHeatmap = async () => {
-  if (!results.value || results.value.length === 0) {
-    alert(t('no_expression_data_available'))
-    return
-  }
-  
-  heatmapLoading.value = true
-  
-  try {
-    // 准备热图数据
-    const heatmapData = {
-      genes: results.value.map((item: { geneid: string }) => ({
-        gene_id: item.geneid,
-        expression: item
-      })),
-      tissues: tissues.value.map((t: { value: string; label: string }) => t.value),
-      config: {
-        low_color: heatmapConfig.value.lowColor,
-        mid_color: heatmapConfig.value.midColor,
-        high_color: heatmapConfig.value.highColor,
-        font_family: heatmapConfig.value.fontFamily,
-        font_size: heatmapConfig.value.fontSize,
-        use_log2: heatmapConfig.value.useLog2,
-        show_values: heatmapConfig.value.showValues,
-        value_type: heatmapConfig.value.valueType
-      }
-    }
-    
-    // 调用后端API重新生成热图
-    const response = await httpInstance.post('/CottonOGD_api/api/v1/expression/heatmap/regenerate/', heatmapData) as any
-    
-    if (response.success) {
-      geneExpressionStore.setHeatmapImage(response.image)
-    } else {
-      console.error('重新生成热图失败:', response.error)
-      alert(t('heatmap_regeneration_failed'))
-    }
-  } catch (error) {
-    console.error('重新生成热图出错:', error)
-    alert(t('heatmap_regeneration_error'))
-  } finally {
-    heatmapLoading.value = false
-  }
-}
-
-// 下载热图
 const downloadHeatmap = () => {
-  if (!heatmapImage.value) {
-    alert(t('no_heatmap_available_for_download'))
-    return
+  if (heatmapChart) {
+    const url = heatmapChart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: '#ffffff' })
+    const a = document.createElement('a'); a.href = url; a.download = 'gene_expression_heatmap.png'; a.click(); return
   }
-
-  // Create download link
-  const link = document.createElement('a')
-  link.href = `data:image/png;base64,${heatmapImage.value}`
-  link.download = 'gene_expression_heatmap.png'
-  
-  // Trigger download
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
+  if (heatmapImage.value) {
+    const a = document.createElement('a'); a.href = `data:image/png;base64,${heatmapImage.value}`; a.download = 'gene_expression_heatmap.png'; a.click()
+  }
 }
 
 // 下载表达量数据
@@ -469,14 +425,16 @@ const downloadExpressionData = () => {
   }
 }
 
-// 测试热图绘制
-// 测试热图功能已移除，改为使用后端生成的热图
-
-// 监听数据变化，更新热图
-watch([results, tissues, visualizationData], () => {
-  // 当数据变化时，热图会通过loadResults重新获取，无需手动绘制
-  console.log('数据变化，热图将通过API重新获取')
+watch([results, tissues, heatmapConfig], () => {
+  nextTick(renderHeatmap)
 }, { deep: true })
+
+const handleResize = () => heatmapChart?.resize()
+window.addEventListener('resize', handleResize)
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', handleResize)
+  heatmapChart?.dispose(); heatmapChart = null
+})
 
 // 加载结果数据
 const loadResults = async () => {
@@ -556,10 +514,17 @@ const checkResults = () => {
 
 // 组件挂载时加载数据
 onMounted(() => {
-  // 先检查是否有结果数据
   checkResults()
-  // 然后加载结果数据
   loadResults()
+  nextTick(() => renderHeatmap())
+})
+
+watch(heatmapChartRef, (el) => {
+  if (el) nextTick(() => { renderHeatmap(); setTimeout(() => heatmapChart?.resize(), 120) })
+})
+
+watch(hasHeatmapData, (v) => {
+  if (v) nextTick(() => { renderHeatmap(); setTimeout(() => heatmapChart?.resize(), 120) })
 })
 </script>
 
@@ -590,10 +555,12 @@ onMounted(() => {
   border-radius: 0.375rem;
   padding: 1rem;
   background-color: #f8f9fa;
-  overflow-x: auto;
-  min-height: 250px;
   width: 100%;
-  max-width: 100%;
+}
+.heatmap-echarts {
+  width: 100%;
+  height: 560px;
+  min-height: 360px;
 }
 
 .heatmap-wrapper {

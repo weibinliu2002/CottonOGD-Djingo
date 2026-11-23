@@ -32,21 +32,16 @@
         class="mb-4"
       />
       
-      <!-- 图表区域 (即使无显著结果也显示) -->
-      <el-card v-if="plotImage" class="mb-4">
-        <template #header>
-          <div class="card-header">
-            <span>{{ t('kegg_enrichment_plot') }}</span>
-          </div>
-        </template>
-        <div class="text-center">
-          <el-image
-            :src="'data:image/png;base64,' + plotImage"
-            :alt="t('kegg_enrichment_plot')"
-            fit="contain"
-            class="w-full"
-          />
+      <!-- 图表区域：ECharts 柱状图 + 富集气泡图；后端图片仅兜底 -->
+      <el-card v-if="hasResults || plotImage" class="mb-4">
+        <template #header><span>{{ t('kegg_enrichment_plot') }}</span></template>
+        <div v-if="plotImage" class="text-center mb-3">
+          <el-image :src="'data:image/png;base64,' + plotImage" :alt="t('kegg_enrichment_plot')" fit="contain" class="w-full" />
         </div>
+        <el-row v-if="hasResults" :gutter="16">
+          <el-col :xs="24" :lg="12"><div ref="barChartRef" style="width:100%;height:360px;"></div></el-col>
+          <el-col :xs="24" :lg="12"><div ref="bubbleChartRef" style="width:100%;height:360px;"></div></el-col>
+        </el-row>
       </el-card>
       
       <!-- 显著结果表格 (只有有结果时才显示) -->
@@ -130,7 +125,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, inject, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, inject, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useEnrichmentStore } from '@/stores/modules/enrichment'
@@ -148,21 +143,17 @@ const isLoading = ref(false)
 const errorMessage = ref('')
 const executionTime = ref(0)
 const plotImage = ref<string | null>(null)
+const barChartRef = ref<HTMLElement | null>(null)
+const bubbleChartRef = ref<HTMLElement | null>(null)
+let barChart: ReturnType<typeof echarts.init> | null = null
+let bubbleChart: ReturnType<typeof echarts.init> | null = null
 const totalItems = ref(0)
-
-// 分页数据
 const currentPage = ref(1)
 const perPage = ref(10)
 
-// 分页后的结果
-const paginatedResults = computed(() => {
-  const start = (currentPage.value - 1) * perPage.value
-  const end = start + perPage.value
-  return allResults.value.slice(start, end)
-})
-
 // 使用统一的axios实例
 import axios from '@/utils/http.js'
+import echarts from '@/utils/echarts'
 import { useEnhancedTable } from '@/composables/core/useEnhancedTable'
 import type { ExportColumn } from '@/utils/exportTable'
 
@@ -284,9 +275,53 @@ const handleCurrentChange = (page: number) => {
   currentPage.value = page
 }
 
-// 生命周期
+function renderKeggCharts(): void {
+  const rows = [...allResults.value]
+    .sort((a, b) => Number(a.corrected_p_value ?? a.p_value ?? 1) - Number(b.corrected_p_value ?? b.p_value ?? 1))
+    .slice(0, 15).reverse()
+  const rowName = (r:any)=>String(r?.description?.name ?? r?.description?.definition ?? r?.pathway_id ?? '')
+  const qValue = (r:any)=>{ const q=Number(r?.corrected_p_value ?? r?.p_value ?? 1); return Number.isFinite(q)&&q>0?q:1e-300 }
+  const geneRatioNum = (r:any)=>{ const [a,b]=String(r?.gene_ratio||'0/1').split('/'); return Number(a)/Math.max(1,Number(b)) }
+  const names=rows.map(rowName), qvals=rows.map(qValue)
+  const minQ=Math.min(...qvals,1), maxQ=Math.max(...qvals,minQ)
+
+  if (rows.length && barChartRef.value) {
+    if (!barChart) barChart = echarts.init(barChartRef.value)
+    barChart.setOption({
+      title: { text: 'Barplot', left: 'center', textStyle: { fontSize: 13 } },
+      tooltip: { trigger:'axis', axisPointer:{type:'shadow'}, formatter:(ps:any)=>{const p=Array.isArray(ps)?ps[0]:ps; const r=rows[p.dataIndex]; return `${rowName(r)}<br/>Count: ${r.gene_count}<br/>GeneRatio: ${r.gene_ratio}<br/>p.adjust: ${qValue(r).toExponential(3)}`} },
+      grid: { left: 220, right: 80, top: 32, bottom: 40 },
+      xAxis: { type:'value', name:'Count', nameLocation:'middle', nameGap:28 },
+      yAxis: { type:'category', data:names, axisLabel:{ fontSize:11, width:200, overflow:'truncate' } },
+      visualMap: { min:minQ, max:maxQ, orient:'vertical', right:0, top:'center', text:['p.adjust',''], dimension:1, inRange:{ color:['#d73027','#fc8d59','#4575b4'] }, formatter:(v:number)=>Number(v).toExponential(1) },
+      series: [{ type:'bar', data: rows.map((r)=>[Number(r.gene_count ?? 0), qValue(r)]), barMaxWidth:18 }],
+    }, true)
+  } else if (barChart) { barChart.clear() }
+
+  if (rows.length && bubbleChartRef.value) {
+    if (!bubbleChart) bubbleChart = echarts.init(bubbleChartRef.value)
+    const counts = rows.map((r)=>Number(r.gene_count ?? r.genes?.length ?? 0))
+    const minC=Math.min(...counts,1), maxC=Math.max(...counts,minC)
+    const sizeFor=(c:number)=>8 + 22*(maxC===minC?0.5:(c-minC)/(maxC-minC))
+    bubbleChart.setOption({
+      title: { text: 'Dotplot', left: 'center', textStyle: { fontSize: 13 } },
+      tooltip: { formatter:(p:any)=>{const r=rows[p.dataIndex]; return `${rowName(r)}<br/>GeneRatio: ${r.gene_ratio}<br/>Count: ${r.gene_count}<br/>p.adjust: ${qValue(r).toExponential(3)}`} },
+      grid: { left: 220, right: 90, top: 32, bottom: 40 },
+      xAxis: { type:'value', name:'GeneRatio', nameLocation:'middle', nameGap:28, min:0 },
+      yAxis: { type:'category', data:names, axisLabel:{ fontSize:11, width:200, overflow:'truncate' } },
+      visualMap: { min:minQ, max:maxQ, orient:'vertical', right:0, top:'center', text:['p.adjust',''], dimension:2, inRange:{ color:['#d73027','#fc8d59','#4575b4'] }, formatter:(v:number)=>Number(v).toExponential(1) },
+      series: [{ type:'scatter', symbolSize:(v:any)=>sizeFor(Number(v[1])), data: rows.map((r)=>[geneRatioNum(r), Number(r.gene_count ?? 0), qValue(r)]) }],
+    }, true)
+  } else if (bubbleChart) { bubbleChart.clear() }
+}
+const handleResize = ()=>{ barChart?.resize(); bubbleChart?.resize() }
+window.addEventListener('resize', handleResize)
+onBeforeUnmount(()=>{ window.removeEventListener('resize', handleResize); barChart?.dispose(); bubbleChart?.dispose() })
+watch(allResults, ()=>nextTick(renderKeggCharts), { deep:true })
+
 onMounted(async () => {
   await fetchResults()
+  nextTick(renderKeggCharts)
 })
 </script>
 
