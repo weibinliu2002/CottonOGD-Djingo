@@ -1,6 +1,6 @@
 # management/commands/build_genesets.py
 from django.core.management.base import BaseCommand
-from CottonOGD.cache_models import GenomeGenesetCache
+from CottonOGD.server.cache_models import GenomeGenesetCache
 
 class Command(BaseCommand):
     help = '重建基因集缓存 (写入 Redis)'

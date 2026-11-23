@@ -1,13 +1,13 @@
 """
 AI Chat 对话服务：用户问题 -> 大模型 -> Tool Calling -> CottonOGD 查询 -> 最终回答。
 
-链路（第一版）：
+链路：
     Django AI API -> 大模型 API(openai SDK) -> Tool Calling
-    -> CottonOGD server/ai_tools.py -> MySQL / Meilisearch
-    -> 工具结果回传大模型 -> 自然语言回答
+    -> CottonOGD server/ai/registry.py（各域 tools.py 注册的工具）
+    -> MySQL / Meilisearch -> 工具结果回传大模型 -> 自然语言回答
 
 安全约束：
-  - 大模型从不直连 MySQL / Meilisearch，只能通过 TOOL_REGISTRY 中的函数查询；
+  - 大模型从不直连 MySQL / Meilisearch，只能通过 registry 中注册的工具查询；
   - API key / base_url 只来自 settings（.env），不进代码、不进日志、不下发前端；
   - 工具结果过大时截断，防止撑爆上下文。
 """
@@ -18,7 +18,8 @@ from django.conf import settings
 from django.core.cache import cache
 from openai import OpenAI
 
-from CottonOGD.server.ai_tools import TOOL_SPECS, execute_tool
+from CottonOGD.common.tooling import ToolContext
+from CottonOGD.server.ai.registry import execute_tool, tool_specs
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +38,10 @@ SYSTEM_PROMPT = (
     '包含基因、转录因子（TF/TR 家族）、功能注释（UniProt/Pfam/eggNOG）、GO、KEGG 等数据。\n'
     '回答数据相关问题时必须调用工具查询真实数据，严禁编造基因 ID、坐标或注释。\n'
     '工具使用要点：\n'
-    '- 精确/模糊基因 ID 查找 -> search_gene；拿单个基因详情（坐标、注释、GO/KEGG）-> get_gene_detail；\n'
+    '- 精确/模糊基因 ID 查找、或按区间（chrom+start+end）检索 -> search_gene；\n'
+    '- 单个基因详情（坐标、注释、GO/KEGG）-> get_gene_detail；\n'
     '- 转录因子家族问题（NAC、MYB、WRKY 等）-> search_transcription_factor，family 留空可拿到家族列表；\n'
+    '- GO/KEGG 注释与富集、序列、表达、共线性、直系同源、ID 转换、变异、PPI 均有对应工具。\n'
     '- genome 参数是物种全名（如 G.hirsutumAD1_TM-1_HAU_v1.1），不确定时可留空或部分匹配；\n'
     '- 工具返回错误（如基因不存在、物种名歧义）时，根据错误信息调整参数重试，或向用户澄清。\n'
     '查询不到的数据要如实说明。用中文回答，简洁、面向科研用户；'
@@ -132,14 +135,13 @@ def _tool_result_message(tool_call_id, name, result):
     return {'role': 'tool', 'tool_call_id': tool_call_id, 'content': payload}
 
 
-def run_ai_chat(message, uuid=None, reset=False):
+def run_ai_chat(message, uuid=None, reset=False, user_id=None):
     """
     执行一次完整对话（含多轮工具调用），历史由服务端按 uuid 自动管理。
 
     Args:
         message: 用户本次提问
-        uuid: 认证会话 ID（ClientTokenMiddleware 由 token/cookie 桥接而来），
-              用于加载/保存服务端对话历史
+        uuid: 对话历史 key（匿名会话 uuid 或 user:<id>）
         reset: True 时丢弃历史、从新对话开始
 
     Returns:
@@ -150,6 +152,7 @@ def run_ai_chat(message, uuid=None, reset=False):
         openai.OpenAIError: 上游模型调用失败（由视图转 502）。
     """
     client = get_client()
+    ctx = ToolContext(session_uuid=uuid, user_id=user_id)
 
     if reset:
         clear_history(uuid)
@@ -165,7 +168,7 @@ def run_ai_chat(message, uuid=None, reset=False):
         response = client.chat.completions.create(
             model=settings.AI_CHAT_MODEL,
             messages=messages,
-            tools=TOOL_SPECS,
+            tools=tool_specs(),
             tool_choice='auto',
             user=CALLER_ID,
         )
@@ -192,7 +195,8 @@ def run_ai_chat(message, uuid=None, reset=False):
         })
 
         for tc in assistant_msg.tool_calls:
-            result, elapsed_ms = execute_tool(tc.function.name, tc.function.arguments)
+            result, elapsed_ms = execute_tool(
+                tc.function.name, tc.function.arguments, ctx=ctx)
             tool_trace.append({
                 'name': tc.function.name,
                 'arguments': tc.function.arguments,

@@ -1,23 +1,37 @@
-"""id_map rule module: NCBI-metadata-assisted subgenome split + nf-LO Chain generation.
+"""id_map rule module: whole-genome nf-LO Chain generation with optional subgenome splitting.
 
 The module reads the existing liftover pairs TSV and produces:
   - a genome registry (ploidy / genome_type / source / fasta path)
   - per-genome chromosome<->NCBI mapping
-  - At/Dt subgenome assignment for tetraploids
-  - At/Dt (or Whole) sub-FASTAs
-  - nf-LO Chain files (LastZ) with validation
+  - nf-LO Chain files (whole-genome by default) with validation
+  - optional At/Dt assignment and sub-FASTAs when enabled
   - a unified chain index TSV
 
 Explicitly out of scope (handled by the future web service, not here):
 UCSC liftOver, CrossMap, GFF3/BED/VCF coordinate conversion.
 """
 import os
+import re
 import yaml
 
 idmap_cfg = config.get("id_map", {})
 ID_MAP_ENABLED = idmap_cfg.get("enabled", False)
 
 if ID_MAP_ENABLED:
+    USE_SUBGENOMES = bool(idmap_cfg.get("use_subgenomes", False))
+    SAME_SPECIES_ALIGNER = idmap_cfg.get("same_species_aligner", "gsalign")
+    DIFFERENT_SPECIES_ALIGNER = idmap_cfg.get("different_species_aligner", "mm2plus")
+    SAME_SPECIES_DISTANCE = idmap_cfg.get("same_species_distance", "near")
+    DIFFERENT_SPECIES_DISTANCE = idmap_cfg.get("different_species_distance", "medium")
+    if SAME_SPECIES_ALIGNER not in {"gsalign", "mm2plus"}:
+        raise ValueError("id_map.same_species_aligner must be gsalign or mm2plus")
+    if DIFFERENT_SPECIES_ALIGNER not in {"gsalign", "mm2plus"}:
+        raise ValueError("id_map.different_species_aligner must be gsalign or mm2plus")
+    if SAME_SPECIES_DISTANCE not in {"near", "medium"}:
+        raise ValueError("id_map.same_species_distance must be near or medium")
+    if DIFFERENT_SPECIES_DISTANCE not in {"near", "medium"}:
+        raise ValueError("id_map.different_species_distance must be near or medium")
+
     BASE = config["base_dir"]
     RESULTS = os.path.join(BASE, config.get("results_dir", "results"))
     IDMAP_ROOT = idmap_cfg.get("results_dir", os.path.join(RESULTS, "id_map"))
@@ -42,7 +56,6 @@ if ID_MAP_ENABLED:
     REGISTRY_TSV = os.path.join(IDMAP_ROOT, "metadata", "genome_registry.tsv")
     TASKS_TSV = os.path.join(IDMAP_ROOT, "metadata", "liftover_tasks.tsv")
     CHAIN_INDEX = os.path.join(IDMAP_ROOT, "chain_index.tsv")
-    SUMMARY_TSV = os.path.join(IDMAP_ROOT, "reports", "id_map_summary.tsv")
 
     ID_MAP_SCRIPTS = os.path.join(BASE, "workflow", "scripts", "id_map")
     PYTHON = config.get("tools", {}).get("python", "python3")
@@ -70,6 +83,36 @@ if ID_MAP_ENABLED:
             }
         return {"ploidy": "unknown", "genome_type": "", "species": ""}
 
+    def _species_key(genome_id):
+        """Return a comparable species name, preferring explicit metadata."""
+        species = _read_metadata(genome_id)["species"].strip().casefold()
+        if species:
+            return " ".join(species.split())
+        match = re.match(r"^([A-Za-z]+\.[A-Za-z]+)", genome_id)
+        return match.group(1).casefold() if match else ""
+
+    def _pair_settings(source_id, target_id):
+        same_species = bool(
+            _species_key(source_id)
+            and _species_key(source_id) == _species_key(target_id)
+        )
+        if same_species:
+            return {
+                "aligner": SAME_SPECIES_ALIGNER,
+                "distance": SAME_SPECIES_DISTANCE,
+            }
+        return {
+            "aligner": DIFFERENT_SPECIES_ALIGNER,
+            "distance": DIFFERENT_SPECIES_DISTANCE,
+        }
+
+    def _whole_genome_fasta(genome_id, genome_dir=GENOME_DIR):
+        fasta = os.path.join(genome_dir, f"{genome_id}.fa")
+        if os.path.exists(fasta):
+            return fasta
+        compressed = os.path.join(genome_dir, f"{genome_id}.genome.fa.gz")
+        return compressed if os.path.exists(compressed) else fasta
+
     def _read_registry_accession(genome_id):
         """Look up NCBI accession for a genome from the registry (built file)."""
         if os.path.exists(REGISTRY_TSV):
@@ -89,6 +132,8 @@ if ID_MAP_ENABLED:
 
     def _subgenomes_for_pair(pair):
         """Return list of (src_sub, tgt_sub) chain tasks for a pair."""
+        if not USE_SUBGENOMES:
+            return [("Whole", "Whole")]
         src = pair["source_id"]
         tgt = pair["target_id"]
         src_t = _is_tetraploid(src)
@@ -145,22 +190,29 @@ if ID_MAP_ENABLED:
         return result
 
     def _nflo_source_fasta(wc):
+        if not USE_SUBGENOMES:
+            return _whole_genome_fasta(wc.source_id)
         sub = wc.subgenome
         return os.path.join(SPLIT_DIR, wc.source_id, f"{wc.source_id}.{sub if sub != 'Whole' else 'Whole'}.fa")
 
     def _nflo_target_fasta(wc):
+        if not USE_SUBGENOMES:
+            return _whole_genome_fasta(wc.target_id)
         sub = wc.subgenome
         return os.path.join(SPLIT_DIR, wc.target_id, f"{wc.target_id}.{sub if sub != 'Whole' else 'Whole'}.fa")
 
-    # -------------------------------------------------------------------- rules
+    # Chain-generation targets (computed before the rules: rule inputs are
+    # evaluated at registration time). Whether chains are built follows
+    # id_map.pairs ('test' | 'all' | explicit list).
+    _chain_pairs = _pairs_for_chain()
+    _chain_targets = []
+    for _p in _chain_pairs:
+        for _ssub, _tsub in _subgenomes_for_pair(_p):
+            _chain_targets.append(os.path.join(
+                CHAIN_DIR, f"{_p['source_id']}_to_{_p['target_id']}", _ssub,
+                "validation.tsv"))
 
-    rule all_id_map:
-        """Final id_map target: chain index plus summary."""
-        input:
-            CHAIN_INDEX,
-            SUMMARY_TSV,
-        default_target: True
-        # (no default_target on prep/chain rules; use explicit targets)
+    # -------------------------------------------------------------------- rules
 
     rule prepare_genome_pairs:
         """Build genome registry + liftover task list from pairs TSV."""
@@ -299,6 +351,8 @@ if ID_MAP_ENABLED:
             max_forks=idmap_cfg.get("nflo_max_forks", 16),
             nextflow_bin=NEXTFLOW_BIN,
             nflo_cwd=BASE,
+            aligner=lambda wc: _pair_settings(wc.source_id, wc.target_id)["aligner"],
+            distance=lambda wc: _pair_settings(wc.source_id, wc.target_id)["distance"],
         threads: idmap_cfg.get("nflo_threads", 16)
         resources:
             mem_mb=idmap_cfg.get("nflo_mem_mb", 64000),
@@ -310,6 +364,7 @@ if ID_MAP_ENABLED:
             """mkdir -p $(dirname {params.log});
             NFLO_DIR={params.nflo_dir} NFLO_MAX_CPUS={params.max_cpus} \
             NFLO_MAX_MEM={params.max_mem} NFLO_MAX_FORKS={params.max_forks} \
+            NFLO_ALIGNER={params.aligner} NFLO_DISTANCE={params.distance} \
             NEXTFLOW_BIN={params.nextflow_bin} \
             NFLO_CWD={params.nflo_cwd} \
             bash {params.script} {params.nflo_dir} {input.src_fa} {input.tgt_fa} \
@@ -326,16 +381,21 @@ if ID_MAP_ENABLED:
             val=os.path.join(CHAIN_DIR, "{source_id}_to_{target_id}", "{subgenome}", "validation.tsv"),
         params:
             script=os.path.join(ID_MAP_SCRIPTS, "validate_chain.py"),
+            python=PYTHON,
             seqkit=idmap_cfg.get("seqkit_bin", "/home/web/bin/seqkit"),
+            # per-genome seqid cache: each FASTA is scanned at most once even
+            # though it appears in many pairs
+            seqid_cache_dir=os.path.join(IDMAP_ROOT, "metadata", "seqids"),
         wildcard_constraints:
             source_id=r"[A-Za-z0-9_.-]+",
             target_id=r"[A-Za-z0-9_.-]+",
             subgenome=r"(At|Dt|Whole)",
         shell:
-            """{params.script} --chain {input.chain} --net {input.net} \
+            """{params.python} {params.script} --chain {input.chain} --net {input.net} \
                 --source-fasta {input.src_fa} --target-fasta {input.tgt_fa} \
                 --source-id {wildcards.source_id} --target-id {wildcards.target_id} \
                 --subgenome {wildcards.subgenome} --seqkit {params.seqkit} \
+                --seqid-cache-dir {params.seqid_cache_dir} \
                 --out {output.val}"""
 
     rule build_chain_index:
@@ -343,6 +403,9 @@ if ID_MAP_ENABLED:
         input:
             registry=REGISTRY_TSV,
             pairs=TASKS_TSV,
+            # ordering only: the script scans CHAIN_DIR, so every configured
+            # chain validation must be finished before indexing.
+            chains=_chain_targets,
         output:
             index=CHAIN_INDEX,
         params:
@@ -350,43 +413,42 @@ if ID_MAP_ENABLED:
             chain_root=CHAIN_DIR,
             intermediate_root=SPLIT_DIR,
             nflo_version=idmap_cfg.get("nflo_version", "1.8.8"),
-            aligner=idmap_cfg.get("aligner", "lastz"),
+            use_subgenomes_flag="--use-subgenomes" if USE_SUBGENOMES else "",
+            same_species_aligner=SAME_SPECIES_ALIGNER,
+            different_species_aligner=DIFFERENT_SPECIES_ALIGNER,
         shell:
             """{params.script} --registry {input.registry} --pairs-tsv {input.pairs} \
                 --chain-root {params.chain_root} --intermediate-root {params.intermediate_root} \
-                --out {output.index} --nflo-version {params.nflo_version} --aligner {params.aligner}"""
-
-    rule id_map_summary:
-        """Produce the id_map summary report."""
-        input:
-            index=CHAIN_INDEX,
-        output:
-            summary=SUMMARY_TSV,
-        shell:
-            """{python} -c "import csv; rows=list(csv.DictReader(open('{input.index}'),delimiter='\\t')); tot=len(rows); ok=sum(1 for r in rows if r['status']=='OK'); wc=sum(1 for r in rows if 'chain' in r['status'] or r['status']=='OK'); spe=set(r['species'] for r in rows); print('species\\ttasks\\tok\\twith_chain'); print(f"{{len(spe)}}\\t{{tot}}\\t{{ok}}\\t{{wc}}")" > {output.summary}"""
+                --out {output.index} --nflo-version {params.nflo_version} \
+                --same-species-aligner {params.same_species_aligner} \
+                --different-species-aligner {params.different_species_aligner} \
+                {params.use_subgenomes_flag}"""
 
     # ------------------------------------------------------------------ targets
+    # _all_id_map_targets = prep metadata (optional) + chain validations +
+    # chain index + summary, i.e. everything `all_id_map` needs. It is defined
+    # before rule all_id_map (see above) because include executes top-down.
+    _all_id_map_targets = [CHAIN_INDEX]
+
     # Assign-level targets (metadata preparation, no nf-LO)
-    # These run for all genomes once metadata is ready.
     if idmap_cfg.get("run_prep", True):
         _prep_targets = []
         for gid in _all_genome_ids():
             _prep_targets.append(os.path.join(SUBGENOME_DIR, f"{gid}.tsv"))
             _prep_targets.append(os.path.join(SUBGENOME_DIR, f"{gid}.summary.tsv"))
-        rule all_id_map_prep:
-            """Prepare subgenome assignment metadata for all genomes."""
-            input:
-                _prep_targets
+        _all_id_map_targets.extend(_prep_targets)
 
-    # Chain-generation targets: test pair(s) by default
-    _chain_pairs = _pairs_for_chain()
-    _chain_targets = []
-    for p in _chain_pairs:
-        for (ssub, tsub) in _subgenomes_for_pair(p):
-            _chain_targets.append(os.path.join(
-                CHAIN_DIR, f"{p['source_id']}_to_{p['target_id']}", ssub, "validation.tsv"))
-    if _chain_targets:
-        rule all_id_map_chains:
-            """Run nf-LO + validation for configured chain pairs."""
-            input:
-                _chain_targets
+    # Chain targets were computed above (before the rules); add them here too.
+    _all_id_map_targets.extend(_chain_targets)
+
+    rule all_id_map:
+        """Final id_map target: registry/prep metadata + all chains + index + summary.
+
+        Merges the former all_id_map_prep / all_id_map_chains aggregate rules so a
+        single target runs the whole module end to end. Whether chains are built
+        follows id_map.pairs ('test' | 'all' | explicit list); run_prep controls
+        the per-genome subgenome-assignment metadata.
+        """
+        input:
+            _all_id_map_targets
+        default_target: True

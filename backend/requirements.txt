@@ -33,8 +33,10 @@ decorator==5.3.1
 defusedxml==0.7.1
 Django==5.2.3
 django-cors-headers==4.9.0
+django-allauth==65.19.1
 django-debug-toolbar==6.1.0
 djangorestframework==3.16.1
+djangorestframework-simplejwt==5.5.1
 docopt==0.6.2
 drf-spectacular==0.29.0
 drf-yasg==1.21.11
@@ -55,6 +57,7 @@ hyperlink==21.0.0
 idna==3.11
 igraph==1.0.0
 Incremental==24.11.0
+indexed_gzip==1.10.3
 inflection==0.5.1
 iniconfig==2.3.0
 ipython==8.12.3

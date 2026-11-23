@@ -1,4 +1,6 @@
 #from backend.apps.Browse.models import Species
+import uuid
+
 from django.db import models
 
 # Create your models here.
@@ -644,7 +646,11 @@ class OrthofinderOrthogroup(models.Model):
 
     class Meta:
         db_table = 'orthofinder_orthogroup'
-        indexes = [models.Index(fields=['is_single_copy'])]
+        indexes = [
+            models.Index(fields=['is_single_copy']),
+            models.Index(fields=['species_count']),
+            models.Index(fields=['gene_count']),
+        ]
 
     def __str__(self):
         return self.og_code
@@ -664,6 +670,10 @@ class OrthofinderOgGene(models.Model):
             models.UniqueConstraint(
                 fields=['og_code', 'species', 'geneid'], name='uk_og_species_gene'
             )
+        ]
+        indexes = [
+            # 多 Genome 交集/并集查询：先按 species 过滤，再按 og_code 聚合。
+            models.Index(fields=['species', 'og_code'], name='idx_og_species_code'),
         ]
 
     def __str__(self):
@@ -1114,3 +1124,57 @@ class GwasAssociation(models.Model):
 
     def __str__(self):
         return f"{self.chrom}:{self.pos}|trait{self.trait_id}|p={self.pvalue}"
+
+
+# ---------------------------------------------------------------------------
+# 文件管理系统：公开下载 + 个人文件共用 FileRecord
+# ---------------------------------------------------------------------------
+class FileRecord(models.Model):
+    """文件记录（公开下载 + 个人文件共用）。
+
+    - owner 为空表示官方公开资源（is_public=True）；非空表示个人文件（仅 owner 本人可见）
+    - stored_name 为磁盘存储名（uuid），物理路径由 stored_name 与 owner/relative_path 共同决定
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(
+        'auth.User',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='file_records',
+    )
+    filename = models.CharField(max_length=255)
+    stored_name = models.CharField(max_length=255, unique=True, editable=False)
+    relative_path = models.CharField(max_length=512, blank=True, default='')
+    size = models.BigIntegerField(default=0)
+    content_type = models.CharField(max_length=255, blank=True, default='')
+    is_public = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+
+    def __str__(self) -> str:
+        return f'{self.id} {self.filename} ({self.is_public})'
+
+    # ------------------------------------------------------------------
+    # 物理路径（stored_name 为 uuid，无路径穿越风险；相对路径经过严格校验）
+    # 存储约定：relative_path 为带尾斜杠的目录路径（"软件/linux/"，根目录存 ''）
+    # ------------------------------------------------------------------
+    def physical_path(self) -> str:
+        """磁盘物理路径。"""
+        from CottonOGD.common.storage import resolve_storage_root
+        root = resolve_storage_root()
+        if self.owner_id is None:
+            # 公开文件：独立 public 存储区，避免与其他用户目录混淆
+            return f'{root}/public/{self.stored_name}'
+        return f'{root}/{self.owner_id}/{self.relative_path or ""}{self.stored_name}'
+
+    @staticmethod
+    def dir_path(owner_id, relative_path) -> str:
+        """owner 子目录（relative_path 带尾斜杠）的物理目录路径。"""
+        from CottonOGD.common.storage import resolve_storage_root
+        if owner_id is None:
+            return f'{resolve_storage_root()}/public/'
+        return f'{resolve_storage_root()}/{owner_id}/{relative_path or ""}'

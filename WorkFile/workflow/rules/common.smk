@@ -7,7 +7,7 @@ import os
 import re
 import yaml
 
-BASE_DIR = os.path.abspath(config.get("base_dir", os.getcwd"))
+BASE_DIR = os.path.abspath(config.get("base_dir", os.getcwd()))
 # 结果根目录（即 ``results/``）。Summary 报表、OrthoFinder 聚合目录等
 # 跨基因组产物仍放这里；各基因组的产物统一放在 RESULTS_DIR（results/genome/）下。
 RESULTS_ROOT = os.path.join(BASE_DIR, config.get("results_dir", "results"))

@@ -11,6 +11,10 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
 from pathlib import Path
+from datetime import timedelta
+
+from django.urls import path
+
 import os
 import environ
 
@@ -23,6 +27,12 @@ GO_OBO_FILE = os.path.join(BASE_DIR, 'data', 'go_ontology', 'go-basic.obo')
 # OrthoFinder 结果目录（backend/data/Orthofinder 是软链，指向当前完整结果目录）。
 # 换正式完整结果时只需改这个软链、重跑 build_orthofinder_index 即可。
 ORTHOFINDER_RESULTS_DIR = os.path.join(BASE_DIR, 'data', 'Orthofinder')
+
+# OrthoFinder 派生索引目录（由 build_orthofinder_*_index 命令生成）。
+# Orthologs/PHOG 体量过大（约 16 亿行 / 5400 万行），不落 MySQL；
+# 这里只保存「OG/HOG -> 文件字节偏移」等小型索引，原始结果目录保持只读。
+ORTHOFINDER_INDEX_DIR = os.environ.get(
+    'ORTHOFINDER_INDEX_DIR', os.path.join(BASE_DIR, 'data', 'Orthofinder_index'))
 
 # =============================================================================
 # 环境变量加载（django-environ）
@@ -62,6 +72,11 @@ env = environ.Env(
     STRING_SCORE_THRESHOLD=(int, 400),
     STRING_REQUEST_TIMEOUT=(int, 30),
     STRING_MAX_RETRIES=(int, 3),
+    # ---- MEME Suite（motif 发现）----
+    MEME_BIN=(str, '/data/wbliu/soft/meme-5.5.9/src/meme'),
+    MAST_BIN=(str, '/data/wbliu/soft/meme-5.5.9/src/mast'),
+    MEME_DATA_DIR=(str, '/data/wbliu/soft/meme-5.5.9/etc'),
+    MEME_TIMEOUT=(int, 600),
 )
 
 # 读取 .env（若存在）
@@ -100,6 +115,22 @@ SECRET_KEY = env('DJANGO_SECRET_KEY')
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env('DEBUG')
 
+# =============================================================================
+# v1 API 与文件服务开关（common/files.py、common/auth.py 使用）
+# =============================================================================
+# 生产默认走 X-Accel-Redirect（Django 校验 + nginx 发字节）；开发流式回退。
+_use_x_accel = os.environ.get('USE_X_ACCEL', '').strip().lower()
+if _use_x_accel in ('1', 'true', 'yes'):
+    USE_X_ACCEL = True
+elif _use_x_accel in ('0', 'false', 'no'):
+    USE_X_ACCEL = False
+else:
+    USE_X_ACCEL = not DEBUG
+
+# 灰度期兼容：接受旧前端直接传 uuid header 作为会话标识；默认关闭。
+SESSION_ACCEPT_UUID_HEADER = os.environ.get(
+    'SESSION_ACCEPT_UUID_HEADER', '').strip().lower() in ('1', 'true', 'yes')
+
 # 生产环境通过 Nginx 反代访问：域名/IP 从 .env 读取，避免硬编码
 ALLOWED_HOSTS = env.list(
     'DJANGO_ALLOWED_HOSTS',
@@ -136,6 +167,15 @@ INSTALLED_APPS = [
     'drf_spectacular',
     'drf_yasg',
     'rest_framework',
+    'allauth',  # allauth 主包（提供账户/邮箱/社交账号的模板与 app 结构，供 account 等子模块使用）
+    'allauth.account',
+    'allauth.socialaccount',
+    'allauth.core',
+    # ORCID / Google 第三方登录 provider 包（allauth 内置 provider，
+    # 作为 app 注册后，provider registry 会按 {app_config.name}.provider 自动加载，
+    # 从而启用 Google/ORCID 登录流程；使用内置默认 provider 配置，仅凭据走环境变量）
+    'allauth.socialaccount.providers.google',
+    'allauth.socialaccount.providers.orcid',
     'CottonOGD',
     'debug_toolbar',
 ]
@@ -143,6 +183,26 @@ INSTALLED_APPS = [
 REST_FRAMEWORK = {
     # ...
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    # JWT 认证（SimpleJWT）：个人文件等认证接口使用；公开接口显式 AllowAny 不受影响
+    # 使用宽松 JWT：旧前端残留的 UUID token / 过期 token 按匿名处理，避免在登录、
+    # 注册等公开接口上提前抛 401 "Given token not valid for any token type"
+    'DEFAULT_AUTHENTICATION_CLASSES': [
+        'CottonOGD.server.drf_auth.LenientJWTAuthentication',
+        'rest_framework.authentication.SessionAuthentication',
+    ],
+}
+
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'CottonOGD API v1',
+    'DESCRIPTION': (
+        'CottonOGD 统一 API。所有响应使用 {code,message,data} 信封；'
+        '错误码见 docs/api/errors.md。'
+    ),
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'COMPONENT_SPLIT_REQUEST': True,
+    # 认证装饰器由自定义 @v1_api/@require_user 处理，schema 生成时忽略告警
+    'DISABLE_ERRORS_AND_WARNINGS': True,
 }
 
 MIDDLEWARE = [
@@ -155,7 +215,8 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
-    'CottonOGD.auth.ClientTokenMiddleware',
+    'allauth.account.middleware.AccountMiddleware',
+    'CottonOGD.server.auth.ClientTokenMiddleware',
 ]
 USE_ETAGS = False
 CORS_ALLOW_CREDENTIALS = True
@@ -373,3 +434,109 @@ AI_CHAT_MAX_TOOL_ROUNDS = env('AI_CHAT_MAX_TOOL_ROUNDS')
 AI_CHAT_TIMEOUT = env('AI_CHAT_TIMEOUT')
 # AI chat 是否可用（key/model 任一缺失即视为未启用，接口返回明确错误而非 500）
 AI_CHAT_ENABLED = bool(AI_CHAT_API_KEY and AI_CHAT_MODEL)
+
+# ---- MEME Suite（MEME/MAST 二进制路径；供 server/meme/service.py 使用）----
+MEME_BIN = env('MEME_BIN')
+MAST_BIN = env('MAST_BIN')
+MEME_DATA_DIR = env('MEME_DATA_DIR')
+MEME_TIMEOUT = env('MEME_TIMEOUT')
+
+# =============================================================================
+# 统一登录/注册模块（django-allauth + djangorestframework-simplejwt）
+# 凭据一律走环境变量：API key / SMTP 授权码禁止硬编码、禁止下发给前端
+# =============================================================================
+# ---- SMTP：邮箱验证码 / 密码重置邮件 ----
+# 注：Django 要求 EMAIL_BACKEND 为「点分模块路径」；写 'smtp' 会在发送邮件时
+# 抛 ImproperlyConfigured（注册/重发验证/忘记密码 500），必须用下面的完整路径。
+EMAIL_BACKEND = env(
+    'EMAIL_BACKEND',
+    default='django.core.mail.backends.smtp.EmailBackend',
+)
+EMAIL_HOST = env('EMAIL_HOST', default='smtp.163.com')
+EMAIL_PORT = int(env('EMAIL_PORT', default='465', parse_default=True))
+EMAIL_USE_SSL = env('EMAIL_USE_SSL', default='True') == 'True'
+EMAIL_HOST_USER = env('EMAIL_HOST_USER', default='')
+EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD', default='')
+DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL', default='CottonOGD <cottonogd@example.com>', parse_default=True)
+# 邮件发送失败时是否记录告警日志（生产建议 False，避免泄露内部细节）
+EMAIL_ERROR_LOG = env('EMAIL_ERROR_LOG', default='False') == 'True'
+# 邮件中展示的项目名（HTML 邮件包含项目名、按钮、有效期说明，见 CottonOGD.server.auth.adapters.py 的邮件模板覆盖）
+PROJECT_NAME = env('PROJECT_NAME', default='CottonOGD 棉属直系同源基因数据库', parse_default=True)
+
+# ---- SimpleJWT（第三方登录签发 token）----
+SIMPLE_JWT = {
+    # 第三方 ORCID/Google 登录后签发的访问/刷新 token 有效期
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=15),  # 15 分钟
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),  # 7 天
+    # 认证头类型，前端需携带 Authorization: Bearer <token>
+    'AUTH_HEADER_TYPES': ('Bearer',),
+    # is_active 校验保持 SimpleJWT 默认（要求 is_active=True）：
+    # 未验证邮箱的用户（is_active=False）不可登录，也不会获得有效 token
+}
+
+# ---- 邮箱注册登录（allauth）----
+# allauth 认证后端：支持 email/username 凭据 + 登录失败限流（LoginForm 内部走它）
+AUTHENTICATION_BACKENDS = [
+    'allauth.account.auth_backends.AuthenticationBackend',
+]
+# 使用默认 User 模型（CottonOGD 未自定义 User，默认 auth.User 即可）
+ACCOUNT_USER_MODEL = 'auth.User'
+# 账号适配器：覆盖邮件渲染（HTML 邮件含项目名、按钮、有效期说明），见 CottonOGD.server.auth.adapters.py
+ACCOUNT_ADAPTER = 'CottonOGD.server.auth.adapters.OGDAccountAdapter'
+ACCOUNT_LOGIN_METHODS = {'username', 'email'}  # 同时支持用户名 + 邮箱登录（allauth 新写法）
+# 登录失败锁定（allauth 内置 login_failed 限流）：5 次失败锁定 15 分钟（按登录标识 key + IP）
+ACCOUNT_RATE_LIMITS = {
+    'login_failed': '10/m/ip,5/900s/key',  # 5 次/900 秒（15 分钟）按登录标识；IP 层 10 次/分钟
+}
+ACCOUNT_SIGNUP_FIELDS = ['email*', 'username*', 'password1*', 'password2*']
+ACCOUNT_EMAIL_VERIFICATION = 'mandatory'  # 强制邮箱验证（注册后必须验证才能正常用）
+ACCOUNT_RESET_URL_FIELD_NAME = 'email'
+ACCOUNT_LOGOUT_ON_GET = True  # GET /auth/logout/ 直接登出（前端方便用）
+ACCOUNT_LOGOUT_REDIRECT_URL = '/api/auth/me/'
+ACCOUNT_LOGOUT_SESSION_REFRESH = False
+ACCOUNT_EMAIL_CONFIRMATION_URL = '/'  # 验证邮件点击链接落到 SPA 入口
+# 邮箱确认改为「数据库 EmailConfirmation」而不是 allauth 默认的无状态 HMAC key：
+# 注册/重发接口用 EmailConfirmation.create 生成随机 key 存库，而 HMAC 模式下
+# /accounts/confirm-email/{key}/ 只会用 signing 校验 key，库里存的随机 key 永远查不到，
+# 点击邮件链接就显示「链接已过期或无效」。关闭 HMAC 后邮件链接与 /api/auth/verify-email/ 共用同一条记录。
+ACCOUNT_EMAIL_CONFIRMATION_HMAC = False
+# 点击邮件链接直接完成验证（不再要求二次点击确认按钮），跳转由适配器 get_email_verification_redirect_url 指定
+ACCOUNT_CONFIRM_EMAIL_ON_GET = True
+
+# ---- ORCID / Google 第三方登录（allauth 内置 provider，使用默认配置，
+# 仅按环境变量覆盖凭据与回调地址；未配置时使用 provider 默认值）----
+SOCIALACCOUNT_PROVIDERS = {
+    # 优先使用 allauth 内置 Google 默认 provider（默认 scope=profile，需要 email 时追加 email；
+    # 凭据与回调地址仅按环境变量覆盖，其余全部用默认值）----
+    'google': {
+        'client_id': env('GOOGLE_CLIENT_ID', default=''),
+        'client_secret': env('GOOGLE_CLIENT_SECRET', default=''),
+        'redirect_uris': [
+            'https://api.example.com/accounts/google/login/callback/',
+            env('GOOGLE_CALLBACK_URL', default='https://api.example.com/accounts/google/login/callback/', parse_default=True),
+        ],
+    },
+    # ORCID 使用 orcid.org 生产环境，scope 用内置默认（默认 /authenticate，符合「仅 /authenticate 与可选 /read-limited」要求）；
+    # 凭据与回调地址仅按环境变量覆盖----
+    'orcid': {
+        'client_id': env('ORCID_CLIENT_ID', default=''),
+        'client_secret': env('ORCID_CLIENT_SECRET', default=''),
+        'redirect_uris': [
+            'https://api.example.com/accounts/orcid/login/callback/',
+            env('ORCID_CALLBACK_URL', default='https://api.example.com/accounts/orcid/login/callback/', parse_default=True),
+        ],
+    },
+}
+
+# 第三方登录适配器：第三方登录时自动关联已有账号 / 自动建新账号（见 CottonOGD.server.auth.adapters.py）
+SOCIALACCOUNT_ADAPTER = 'CottonOGD.server.auth.adapters.ThirdPartySocialAccountAdapter'
+
+# =============================================================================
+# 第三方 OAuth 回调（本项目的业务回调地址，与 SOCIALACCOUNT_PROVIDERS 的 redirect_uris 对应）
+# 回调视图签发 SimpleJWT access/refresh token，再 302 跳到前端 OAuth 回调页
+# =============================================================================
+AUTH_API_PREFIX = '/api/auth'
+# 前端 OAuth 回调页（第三方登录成功后跳转到此处）
+OAUTH_CALLBACK_BASE = env('OAUTH_CALLBACK_BASE', default='https://frontEND.example.com/oauth/callback/', parse_default=True)
+# 第三方 OAuth 回调路由（/accounts/{google,orcid}/login/callback/，见 CottonOGD/api/auth/oauth.py）
+# 路由在 mysite/urls.py 中注册（与 OAUTH_CALLBACK_BASE 对应）

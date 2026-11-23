@@ -28,10 +28,22 @@ def main():
     parser.add_argument("--intermediate-root", required=True, help="results/id_map/intermediate")
     parser.add_argument("--out", required=True, help="chain_index.tsv")
     parser.add_argument("--nflo-version", default="1.8.8")
-    parser.add_argument("--aligner", default="lastz")
+    parser.add_argument("--aligner", default="",
+                        help="legacy override: use this aligner for every pair")
+    parser.add_argument("--same-species-aligner", default="gsalign")
+    parser.add_argument("--different-species-aligner", default="mm2plus")
+    parser.add_argument("--use-subgenomes", action="store_true",
+                        help="index At/Dt/Whole split FASTAs instead of whole genomes")
     args = parser.parse_args()
 
     registry = load_registry(args.registry)
+
+    def species_key(genome_id, record):
+        species = " ".join((record.get("species") or "").casefold().split())
+        if species:
+            return species
+        match = re.match(r"^([A-Za-z]+\.[A-Za-z]+)", genome_id)
+        return match.group(1).casefold() if match else ""
 
     rows = []
     with open(args.pairs_tsv, "r", encoding="utf-8") as fh:
@@ -49,8 +61,11 @@ def main():
 
             pair_dir = f"{src}_to_{tgt}"
 
-            # Determine subgenome tasks
-            if not src_tetra and not tgt_tetra:
+            # Whole-genome alignments are the default; retain the split path
+            # for workflows explicitly configured to use subgenomes.
+            if not args.use_subgenomes:
+                subs = [("Whole", "Whole")]
+            elif not src_tetra and not tgt_tetra:
                 subs = [("Whole", "Whole")]
             elif src_tetra and tgt_tetra:
                 subs = [("At", "At"), ("Dt", "Dt")]
@@ -85,11 +100,23 @@ def main():
                 base = os.path.join(args.chain_root, pair_dir, sub_dir)
                 chain = os.path.join(base, "liftover.chain")
                 net = os.path.join(base, "netfile.net")
-                src_fa = os.path.join(args.intermediate_root, pair_dir, f"{src}.{src_sub}.fa"
-                                      if src_tetra else f"{src}.Whole.fa")
-                tgt_fa = os.path.join(args.intermediate_root, pair_dir, f"{tgt}.{tgt_sub}.fa"
-                                      if tgt_tetra else f"{tgt}.Whole.fa")
+                if args.use_subgenomes:
+                    src_fa = os.path.join(args.intermediate_root, pair_dir, f"{src}.{src_sub}.fa"
+                                          if src_tetra else f"{src}.Whole.fa")
+                    tgt_fa = os.path.join(args.intermediate_root, pair_dir, f"{tgt}.{tgt_sub}.fa"
+                                          if tgt_tetra else f"{tgt}.Whole.fa")
+                else:
+                    src_fa = src_reg.get("fasta_path", "")
+                    tgt_fa = tgt_reg.get("fasta_path", "")
                 val_path = os.path.join(base, "validation.tsv")
+                same_species = bool(
+                    species_key(src, src_reg)
+                    and species_key(src, src_reg) == species_key(tgt, tgt_reg)
+                )
+                aligner = args.aligner or (
+                    args.same_species_aligner if same_species
+                    else args.different_species_aligner
+                )
 
                 status = "missing"
                 if os.path.exists(chain):
@@ -110,7 +137,7 @@ def main():
                     "target_fasta": tgt_fa,
                     "chain_path": chain,
                     "net_path": net,
-                    "aligner": args.aligner,
+                    "aligner": aligner,
                     "nflo_version": args.nflo_version,
                     "status": status,
                 })

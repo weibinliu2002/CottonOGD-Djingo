@@ -27,45 +27,24 @@ backend/
 │   ├── urls.py                # 顶层路由
 │   └── asgi.py                # ASGI 入口
 ├── CottonOGD/                 # 主应用
-│   ├── models.py              # 全部 ORM 模型（547 行，20+ 类）
-│   ├── cache_models.py        # Redis 缓存框架 + GO/KEGG 基因集缓存
-│   ├── auth.py                # Token + Cookie 双通道认证
-│   ├── signals.py             # GeneMaster → Meilisearch 实时同步
-│   ├── urls.py                # API 路由
+│   ├── models.py              # 全部 ORM 模型（不拆分）
+│   ├── common/                # 公共件：response/errors/auth/files/paths/storage/subprocess/tooling
+│   ├── api/                   # v1 接口层：参数/认证/权限/统一信封，禁止直接 ORM
+│   │   ├── urls.py            # /CottonOGD_api/api/v1/ 总路由
+│   │   └── <domain>/          # meta/search/genes/annotations/expression/sequences/
+│   │                          # blast/structure/primer/genome/synteny/variants/gwas/
+│   │                          # conversion/orthofinder/ppi/files/auth/ai
+│   ├── server/                # 纯工具/业务层：无 HTTP 依赖，可 import models
+│   │   ├── auth/              # 账号服务 + JWT/会话
+│   │   ├── files/             # 文件树/上传/下载/移动/删除
+│   │   ├── synteny/           # jcvi 预计算结果读取
+│   │   ├── ai/                # LLM 工具注册表 + chat
+│   │   └── <domain>/          # 其余功能域 service
 │   ├── config/
 │   │   └── meilisearch_config.py  # Meilisearch 客户端工厂 + 索引注册
-│   ├── views/                 # API 视图层（12 个功能模块）
-│   │   ├── base.py            # 登录/登出
-│   │   ├── base_info.py       # 物种/家族信息
-│   │   ├── Meilisearch.py     # 基因搜索 (F1)
-│   │   ├── gene_id_result.py  # 基因详情 (F2)
-│   │   ├── location_ID.py     # ID 映射 (F2)
-│   │   ├── gene_Go.py         # GO 注释/富集 (F3)
-│   │   ├── gene_Kegg.py       # KEGG 注释/富集 (F3)
-│   │   ├── gene_expression.py # RNA-seq 表达热图 (F4)
-│   │   ├── expression_EFP.py  # EFP 伪彩图 (F4)
-│   │   ├── extract_seq.py     # 序列提取 (F5)
-│   │   ├── extract_seq_from_gff.py  # 坐标序列提取 (F5)
-│   │   ├── blast.py           # BLAST+ 搜索 (F6)
-│   │   ├── protein3D.py       # 蛋白结构搜索 (F7)
-│   │   ├── genome_api.py      # 基因组/共线性/SV (F8)
-│   │   ├── jbrowes_file.py    # JBrowse 大文件服务 (F9)
-│   │   ├── DownloadGenome.py  # 基因组下载 (F10)
-│   │   ├── ai_chat.py         # AI 对话入口 (F11)
-│   │   └── primer_design.py   # 引物设计 (F12)
-│   ├── server/                # 业务逻辑/服务层
-│   │   ├── ai_chat.py         # OpenAI tool-calling 循环 (F11)
-│   │   ├── ai_tools.py        # 3 个 LLM 工具定义 (F11)
-│   │   ├── annotation_search.py   # 注释查询 (F2)
-│   │   ├── Go_kegg_search.py  # GO/KEGG 服务 (F2/F3)
-│   │   ├── seq_fetch.py       # 序列获取 (F5)
-│   │   ├── base3D.py          # 蛋白搜索基类 (F7)
-│   │   ├── rcsb_search.py     # RCSB PDB 搜索 (F7)
-│   │   ├── hmmer_search.py    # HMMER 搜索 (F7)
-│   │   ├── mmseqs_search.py   # MMseqs2 搜索 (F7)
-│   │   ├── blast_search.py    # BLAST 搜索 (F7)
-│   │   └── serializers.py     # DRF 序列化器 (F7)
 │   └── management/commands/   # 管理命令
+├── docs/api/                  # v1 契约：README/endpoints/migration-map/auth/files/errors/openapi.yaml
+├── docs/nginx.md              # nginx 部署说明（snippet 在 scripts/）
 │       ├── rebuild_index.py           # 重建 genemaster 索引
 │       ├── rebuild_family_index.py    # 重建 family 索引
 │       ├── sync_genes.py             # 增量同步 Meilisearch
@@ -93,20 +72,26 @@ backend/
 
 ## 功能模块速查
 
-| 模块 | API 前缀 | 主要视图文件 |
-|------|----------|-------------|
-| F1 搜索 | `/CottonOGD_api/search_genes/`, `/CottonOGD_api/search/` | `views/Meilisearch.py` |
-| F2 基因详情 | `/CottonOGD_api/geneid_result/`, `/CottonOGD_api/Id_map/` | `views/gene_id_result.py`, `views/location_ID.py` |
-| F3 GO/KEGG | `/CottonOGD_api/go_annotation/`, `/CottonOGD_api/kegg_enrichment/` | `views/gene_Go.py`, `views/gene_Kegg.py` |
-| F4 表达 | `/CottonOGD_api/extract_expression/`, `/CottonOGD_api/expression_EFP_image/` | `views/gene_expression.py`, `views/expression_EFP.py` |
-| F5 序列 | `/CottonOGD_api/extract_seq/`, `/CottonOGD_api/extract_seq_gff/` | `views/extract_seq.py`, `views/extract_seq_from_gff.py` |
-| F6 BLAST | `/CottonOGD_api/blast_cmd/` | `views/blast.py` |
-| F7 蛋白3D | `/CottonOGD_api/search_similar_structure/` | `views/protein3D.py`, `server/*_search.py` |
-| F8 基因组 | `/CottonOGD_api/genome_synteny/`, `/CottonOGD_api/search_by_genome_location/` | `views/genome_api.py` |
-| F9 JBrowse | `/jbrowse/large/` | `views/jbrowes_file.py`；GO/KEGG track 见 `scripts/build_gokegg_tracks.py` 和 `.claude/skills/jbrowse-track.md` |
-| F10 下载 | `/download_genome/<genome_id>/<file_type>` | `views/DownloadGenome.py` |
-| F11 AI对话 | `/CottonOGD_api/ai/chat/` | `views/ai_chat.py`, `server/ai_chat.py`, `server/ai_tools.py` |
-| F12 引物 | `/CottonOGD_api/primer_design/` | `views/primer_design.py` |
+所有业务接口统一前缀 `/CottonOGD_api/api/v1/`，契约见 `docs/api/`。
+
+| 模块 | API | 入口 |
+|------|-----|------|
+| F1 搜索 | `v1/search/genes/`, `v1/search/indexes/` | `api/search`, `server/search` |
+| F2 基因详情 | `v1/genes/lookup/` | `api/genes`, `server/genes` |
+| F3 GO/KEGG | `v1/annotations/{go,kegg}/{annotation,enrichment}/` | `api/annotations` |
+| F4 表达 | `v1/expression/{heatmap,efp,tissues,genomes}/` | `api/expression` |
+| F5 序列 | `v1/sequences/{genes,region}/` | `api/sequences` |
+| F6 BLAST | `v1/blast/search/` | `api/blast` |
+| F7 蛋白3D | `v1/structure/{search,methods}/` | `api/structure`, `server/*_search.py` |
+| F8 基因组 | `v1/genome/{location,distribution}/`, `v1/synteny/*` | `api/genome`, `api/synteny` |
+| F9 JBrowse | `/jbrowse/large/`（非信封） | `api/files/static_views.py` |
+| F10 下载 | `v1/files/genome/<id>/<type>/` | `api/files`, `server/files` |
+| F11 AI对话 | `v1/ai/chat/`, `v1/ai/tools/` | `api/ai`, `server/ai`, `server/ai_chat.py` |
+| F12 引物 | `v1/primer/design/` | `api/primer` |
+| 账号 | `v1/auth/*` | `api/auth`, `server/auth` |
+| 文件管理 | `v1/files/*` | `api/files`, `server/files` |
+| 变异/GWAS | `v1/variants/*`, `v1/gwas/*` | `api/variants`, `api/gwas` |
+| OrthoFinder | `v1/orthofinder/*` | `api/orthofinder`, `server/orthofinder*` |
 
 ## 常用命令
 
@@ -162,8 +147,17 @@ python scripts/ppi_analysis.py --genes results/bulk/deg_genes_A_vs_B.txt \
 
 ## 开发注意事项
 
-- 认证使用自定义 Token + Cookie 双通道（`CottonOGD/auth.py`），非 Django 内置 auth
-- Meilisearch 实时同步通过 Django signal（`CottonOGD/signals.py`）post_save/post_delete 触发
-- 基因集缓存（富集分析用）存储在 Redis，由 `cache_models.py` 管理
-- 视图层多使用 `JsonResponse` 手动构建响应，仅蛋白3D使用 DRF Serializer
+- 分层硬约束：`api/**` 只做参数/认证/信封，禁止直接 ORM；`server/**` 纯工具层，
+  禁止 `django.http` / `JsonResponse` / `@api_view` / import `CottonOGD.views`。
+- 所有成功/错误响应走 `CottonOGD/common/response.py` 的 `ok()/paginated()` 与
+  `common/errors.py` 的 `ServiceError` 子类；视图装饰器顺序固定为
+  `@api_view` → `@v1_api` → `@require_user`/`@require_session`。
+- 认证：JWT（`v1/auth/login/`）+ 匿名会话（`v1/auth/session/`）双通道，
+  解析入口在 `common/auth.py`；旧 UUID header 强校验已取消。
+- Meilisearch 实时同步通过 Django signal（`CottonOGD/server/infra/signals.py`）
+  post_save/post_delete 触发。
+- 基因集缓存（富集分析用）存储在 Redis，由 `server/cache_models.py` 管理。
+- 文件下载生产走 `X-Accel-Redirect`（`/internal-files/`、`/internal-genome/`），
+  nginx 配置见 `scripts/nginx_api_v1.snippet`；开发自动回退 Django 流式。
+- 旧路径（`/CottonOGD_api/<view>/`、`/api/*`）已删除，不要新增双挂载。
 - `data/` 和 `soft/` 目录含大文件，不纳入 git

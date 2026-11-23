@@ -37,12 +37,6 @@ _targets.extend([
     os.path.join(RESULTS_ROOT, "summary.html"),
 ])
 
-rule all:
-    """Build every requested per-species output plus the batch summary."""
-    input:
-        _targets
-
-
 # ---------------------------------------------------------------------------
 # Rule files
 # ---------------------------------------------------------------------------
@@ -62,6 +56,9 @@ if module_enabled("blast"):
 include: "workflow/rules/upload.smk"
 include: "workflow/rules/report.smk"
 
+if config.get("meme", {}).get("enabled", False):
+    include: "workflow/rules/meme.smk"
+
 if module_enabled("orthofinder"):
     include: "workflow/rules/orthofinder.smk"
 
@@ -70,3 +67,26 @@ if config.get("id_map", {}).get("enabled", False):
 
 if config.get("synteny", {}).get("enabled", False):
     include: "workflow/rules/synteny.smk"
+
+# ---------------------------------------------------------------------------
+# Late-bound targets from conditionally included modules
+# ---------------------------------------------------------------------------
+# synteny: request each pair's synteny.json so jcvi MCscan runs by default
+if config.get("synteny", {}).get("enabled", False):
+    for _p in _synteny_targets():
+        _targets.append(os.path.join(_pair_dir(_p), "synteny.json"))
+
+# id_map: same target set as `all_id_map` (prep metadata + nf-LO chains +
+# validation + chain index + summary), so the default run includes them.
+if config.get("id_map", {}).get("enabled", False):
+    _targets.extend(_all_id_map_targets)
+
+# meme: summary depends on every per-group output; the group list is produced
+# by the `prepare_meme_groups` checkpoint and resolved when the DAG is built.
+if config.get("meme", {}).get("enabled", False):
+    _targets.append(os.path.join(MEME_SUMMARY, "summary.json"))
+
+rule all:
+    """Build every requested per-species output plus the batch summary."""
+    input:
+        _targets
