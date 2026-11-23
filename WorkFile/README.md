@@ -290,6 +290,13 @@ backend/static/jbrowse/data/{species}/config.json
 即使显式设置 `publish.overwrite=true`，脚本也会拒绝删除物种目录中已存在的
 普通文件（标记为 `blocked`），只允许替换/重建软链接。
 
+### id_map / nf-LO
+
+`id_map` 默认直接使用完整基因组 FASTA 生成 chain，不拆分 At/Dt。
+同种基因组使用 `gsalign` + `near`，异种基因组使用 `mm2plus` + `medium`；
+不使用 BLAT 或 LastZ。原有亚组映射和拆分规则仍保留，如需启用可设置
+`id_map.use_subgenomes: true`。详见 `metadata/id_map/README.md`。
+
 ## 9. JBrowse
 
 `rule jbrowse` 添加 assembly + GFF track；`rule jbrowse_tracks` 追加：
@@ -335,7 +342,81 @@ KEGG REST 响应缓存在 `workflow/cache/kegg/`。`link/pathway/ko` 首次下�
 5–6 分钟，之后直接读缓存；离线环境可预先填充缓存或设置
 `eggnog_offline: true`。
 
-## 12. OrthoFinder（未来接入）
+## 12. MEME 基序分析（iTAK 家族 / OrthoFinder OG）
+
+`meme` 模块对每个基因分组独立做 motif discovery，可选再跑 MAST 回扫。
+分组有两类：
+
+- **iTAK**：同时生成两种分组，FASTA 标题均为 `{species}|{gene_id}`：
+  - **每基因组**（`group_type` = `family` / `subfamily`，`species` 列有值）：
+    单个基因组的 TF/TR 按家族（`family`）和亚家族（`subfamily`）分组，对应
+    前端按基因组展示 iTAK 结果；
+  - **全部池化**（`group_type` = `family_pool` / `subfamily_pool`，`species`
+    为空）：所有物种的同家族/亚家族汇总。
+  走 `meme.itak.per_species: true` 控制是否生成每基因组分组（池化分组始终
+  生成）。分类优先取
+  `results/genome/<sp>/annotation/itak/tf_classification.txt`，缺失时回退
+  `reuse.itak` 的旧目录（`<legacy_dir>/<species>.pro/tf_classification.txt`）。
+- **OrthoFinder**：每个 OG 一个分组，直接软链
+  `Orthogroup_Sequences/OG*.fa`。当前泛基因组有 377k 个 OG（约 199k 个
+  序列数 ≥3），因此默认关闭；可用 `max_groups` 或
+  `shard_index`/`shard_count` 分批运行。
+
+目录结构（`meme.results_dir` 相对 `results/`）：
+
+```
+results/meme/
+├── groups/                  # 每组一个 sequences.fa + 总清单
+│   ├── groups.tsv           # group_id/type/family/subfamily/species/species_count/...
+│   ├── groups.meta.json     # 样本数、分组数、未匹配统计
+│   └── groups.done
+├── out/<group_id>/
+│   ├── raw/                 # meme.xml、meme.txt（以及 mast.xml 的原始输出）
+│   ├── mast/                # MAST 输出（run_mast: true 时）
+│   ├── metrics.json         # 状态、motif 数/宽度/E-value/site 数、MAST 命中数
+│   └── meme.done
+└── summary/
+    ├── members.tsv          # 每组一行，便于表格查看
+    └── summary.json         # 汇总统计 + 检查项
+```
+
+参数在 `config.yaml` 的 `meme.itak.params` / `meme.itak.subfamily_params` /
+`meme.orthofinder.params` 中配置。iTAK 默认“尽可能多地找 motif”
+（20 个 motif、E-value ≤1、宽 6–30、每 motif 5–500 sites、dmix prior）。
+
+运行方式：
+
+```bash
+# 只准备分组（不跑 MEME），可先检查清单
+backend/venv/bin/python workflow/scripts/meme/prepare_meme_groups.py \
+    --base-dir . --samples samples.yaml --results-genome results/genome \
+    --out /tmp/meme_groups --itak-min-sequences 3
+
+# 单组试跑（不经过 Snakemake）
+backend/venv/bin/python workflow/scripts/meme/run_meme.py \
+    --fasta /tmp/meme_groups/groups/<group_id>/sequences.fa \
+    --outdir /tmp/meme_out/<group_id> \
+    --meme /data/wbliu/soft/meme-5.5.9/src/meme \
+    --mast /data/wbliu/soft/meme-5.5.9/src/mast \
+    --meme-data-dir /data/wbliu/soft/meme-5.5.9/etc --run-mast
+
+# 走工作流（先 dry-run；注意 checkpoint 目标需通过 rule all 触发）
+backend/venv/bin/snakemake -n --cores 1 --config 'species_filter=["<sp>"]'
+backend/venv/bin/snakemake --cores 8 --config 'species_filter=["<sp>"]'
+```
+
+**环境注意**
+
+1. 本机 MEME 5.5.9 编译前缀与安装目录不一致，必须设置
+   `MEME_DATA_DIR=<suite>/etc`（prior 库在其中），config 已内置。
+2. 自带 Perl 缺少 `XML::Parser`，HTML 辅助程序不可用；MEME 会在写出
+   `meme.xml` 之后以非零状态退出。`run_meme.py` 与后端服务在 XML 可解析时
+   接受该非零退出，并在 `metrics.json` 记录 `exit_code`。
+3. 大分组（iTAK 汇总后部分家族超过 9 万条序列）单组运行时间很长，
+   `-maxsites` 与 `meme.timeout` 用于限制开销；建议先按分组规模排序，
+   小/中等分组优先。
+
+## 13. OrthoFinder（未来接入）
 
 占位规则默认关闭：
 
@@ -360,7 +441,7 @@ I/O 契约已固定：
 `db_upload.py` 预留 orthogroup 映射；表不存在时跳过并记录。建表建议见
 `workflow/sql/orthogroup_proposal.sql`（仅建议，未纳入 models/migrations）。
 
-## 13. 测试与验证
+## 14. 测试与验证
 
 ```bash
 # DAG 预演
@@ -377,7 +458,7 @@ while IFS= read -r f; do bash -n "$f"; done < <(find workflow/scripts -name '*.s
 # - longest 与旧 longest.R（差异需解释）
 ```
 
-## 14. 已知限制
+## 15. 已知限制
 
 - BUSCO/LAI/EDTA/InterProScan 资源消耗大，按 `config.yaml` 的
   `resources` 声明调度；EDTA 默认关闭。

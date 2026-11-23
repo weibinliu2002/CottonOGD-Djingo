@@ -1,0 +1,12 @@
+Hello,
+
+You are receiving this email to verify your email address for your {{ project_name }} account.
+Please click the link below to confirm your email address:
+
+{{ activate_url }}
+
+This link is valid for {{ validity_hours }} hours. If it has expired, please request a new verification email on the website.
+
+If you did not create an account, you can safely ignore this email.
+
+This message was sent automatically by {{ project_name }}. Please do not reply.

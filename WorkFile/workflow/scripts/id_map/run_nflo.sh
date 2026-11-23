@@ -10,13 +10,12 @@
 #
 # Environment variables:
 #   NEXTFLOW_BIN    - path to nextflow launcher (default: nextflow)
-#   NFLO_ALIGNER    - aligner to use (default: lastz)
-#   NFLO_DISTANCE   - alignment distance preset (default: medium)
+#   NFLO_ALIGNER    - aligner to use (default: gsalign)
+#   NFLO_DISTANCE   - alignment distance preset (default: near)
 #   NFLO_MAX_CPUS   - max CPUs per nf-LO task (default: 16)
 #   NFLO_MAX_MEM    - max memory per nf-LO task (default: 64.GB)
-#   NFLO_MAX_FORKS  - max concurrent nextflow tasks (default: 16). Caps the
-#                     number of simultaneous LASTZ jobs so the run cannot
-#                     exhaust RAM (an earlier run hit 72 concurrent / 501 GB).
+#   NFLO_MAX_FORKS  - max concurrent nextflow tasks (default: 16). Caps
+#                     simultaneous alignment jobs to avoid memory exhaustion.
 #   NFLO_CHAIN_NAME - chain file name (default: liftover)
 #   NFLO_CWD        - CWD for nextflow (must contain work/conda/ with cached envs)
 set -euo pipefail
@@ -29,9 +28,25 @@ OUT_CHAIN="$5"
 OUT_NET="$6"
 OUT_LOG="$7"
 
-# Parameters (kept as in validated nf-LO test config; do not change aligner/core params)
-DISTANCE="${NFLO_DISTANCE:-medium}"
-ALIGNER="${NFLO_ALIGNER:-lastz}"
+# Snakemake passes paths relative to the WorkFile root. This script later cd's
+# into the nextflow launch dir, so everything must be absolute before that.
+abspath() {
+    case "$1" in
+        /*) printf '%s\n' "$1" ;;
+        *)  printf '%s\n' "$PWD/$1" ;;
+    esac
+}
+NFLO_DIR=$(abspath "$NFLO_DIR")
+SOURCE=$(abspath "$SOURCE")
+TARGET=$(abspath "$TARGET")
+WORK_DIR=$(abspath "$WORK_DIR")
+OUT_CHAIN=$(abspath "$OUT_CHAIN")
+OUT_NET=$(abspath "$OUT_NET")
+OUT_LOG=$(abspath "$OUT_LOG")
+
+# Parameters are selected per genome pair by the Snakemake rule.
+DISTANCE="${NFLO_DISTANCE:-near}"
+ALIGNER="${NFLO_ALIGNER:-gsalign}"
 MAX_CPUS="${NFLO_MAX_CPUS:-16}"
 MAX_MEM="${NFLO_MAX_MEM:-64.GB}"
 MAX_FORKS="${NFLO_MAX_FORKS:-16}"
@@ -44,11 +59,24 @@ NEXTFLOW="${NEXTFLOW_BIN:-nextflow}"
 # nf-LO always writes into its own OUTPUTS dir; we give it an outdir under work_dir
 RUN_OUTDIR="$WORK_DIR/nflo_out"
 
-# CWD for nextflow: must contain work/conda/ with cached conda envs.
-# When called from Snakemake, NFLO_CWD is set to the WorkFile root.
-NFLO_CWD="${NFLO_CWD:-$(pwd)}"
+# Conda env cache lives under the project root (WorkFile/work/conda); it must
+# not be rebuilt per pair.
+NFLO_CWD=$(abspath "${NFLO_CWD:-$PWD}")
+NXF_CONDA_CACHE="$NFLO_CWD/work/conda"
 
-mkdir -p "$WORK_DIR"
+# Every pair runs nextflow from its own launch dir. Sharing one launch dir made
+# concurrent runs collide on .nextflow/cache/<session>/db/LOCK ("Unable to
+# acquire lock on session"). The task cache (-w) stays shared so tasks already
+# computed for another pair are still reused.
+NXF_LAUNCH_DIR="$WORK_DIR/nxf"
+NXF_WORK_DIR="${NFLO_WORK_DIR:-$NFLO_CWD/work}"
+
+mkdir -p "$WORK_DIR" "$NXF_LAUNCH_DIR"
+# Point conda at the shared env cache; without this the profile would resolve
+# work/conda relative to the new launch dir and re-create every environment.
+if [ ! -f "$NXF_LAUNCH_DIR/nextflow.config" ]; then
+    printf 'conda.cacheDir = "%s"\n' "$NXF_CONDA_CACHE" > "$NXF_LAUNCH_DIR/nextflow.config"
+fi
 # Do NOT wipe RUN_OUTDIR: a resumed run needs the already-published singlechains
 # and the nextflow work cache. A clean rerun can set NFLO_FRESH=1.
 if [ "${NFLO_FRESH:-0}" = "1" ]; then
@@ -69,10 +97,18 @@ fi
 
 # -resume lets an interrupted run continue from the nextflow task cache
 # (work/ + .nextflow/cache) instead of redoing finished LASTZ chunks.
-NXF_OFFLINE=true \
-cd "$NFLO_CWD" && \
+# -w keeps the content-addressed task cache shared across pairs; -c points
+# conda at the shared env cache (see above).
+# The offline flags must be exported: `VAR=x cd dir && cmd` would apply the
+# assignment to `cd` only, and the launcher's update check (curl to
+# nextflow.io, no timeout) would then hang at start-up.
+export NXF_OFFLINE=true
+export NXF_DISABLE_CHECK_LATEST=true
+cd "$NXF_LAUNCH_DIR" || exit 1
 "$NEXTFLOW" run "$NFLO_DIR/main.nf" \
     -resume \
+    -w "$NXF_WORK_DIR" \
+    -c "$NXF_LAUNCH_DIR/nextflow.config" \
     -profile conda \
     --source "$SOURCE" \
     --target "$TARGET" \

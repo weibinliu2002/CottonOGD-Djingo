@@ -196,6 +196,28 @@
       "assemblyNames": [
         "G.hirsutumAD1_TM-1_HAU_v1.1"
       ]
+    },
+    {
+      "type": "SyntenyTrack",
+      "trackId": "synteny",
+      "name": "Synteny G.hirsutumAD1_TM-1_HAU_v1.1->G.hirsutumAD1_TM-1_ZJU_v1.1T2T",
+      "assemblyNames": [
+        "G.hirsutumAD1_TM-1_HAU_v1.1",
+        "G.hirsutumAD1_TM-1_ZJU_v1.1T2T"
+      ],
+      "adapter": {
+        "type": "MCScanSimpleAnchorsAdapter",
+        "mcscanSimpleAnchorsLocation": {
+          "uri": "/synteny/G.hirsutumAD1_TM-1_HAU_v1.1_to_G.hirsutumAD1_TM-1_ZJU_v1.1T2T/work/G_hirsutumAD1_TM-1_HAU_v1_1.G_hirsutumAD1_TM-1_ZJU_v1_1T2T.anchors.simple",
+          "locationType": "UriLocation"
+        }
+      },
+      "displays": [
+        {
+          "type": "LinearSyntenyDisplay",
+          "configuration": "synteny-LinearSyntenyDisplay"
+        }
+      ]
     }
   ]
 }

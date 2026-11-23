@@ -1,0 +1,166 @@
+# CottonOGD API v1 + 文件分流 nginx 片段
+#
+# 用法：把本文件内容合并进站点 server { ... } 块（通常
+# /etc/nginx/sites-available/iCotton），替换所有 __PLACEHOLDER__ 后执行：
+#     sudo nginx -t && sudo systemctl reload nginx
+#
+# 本片段只做示例与交付，不自动修改服务器配置。详细步骤见
+# backend/docs/nginx.md。占位符：
+#   __BACKEND_DIR__        backend 绝对路径，如 /data/web/CottonOGD/OGD/backend
+#   __FILE_STORAGE_ROOT__  FileRecord 实际存储根，必须与运行时一致（.env 值不可写时
+#                          会回退，见 server/common/storage.py::resolve_storage_root）
+#   __DJANGO_UPSTREAM__    Daphne/gunicorn 地址，如 http://127.0.0.1:8000
+
+# ---------------------------------------------------------------------------
+# 1. X-Accel 内部下载（只允许 nginx 内部跳转，外部直接访问 404）
+# ---------------------------------------------------------------------------
+location ^~ /internal-files/ {
+    internal;
+    alias __FILE_STORAGE_ROOT__/;
+    sendfile on;
+    tcp_nopush on;
+    access_log off;
+}
+
+location ^~ /internal-genome/ {
+    internal;
+    alias __BACKEND_DIR__/data/genome/;
+    sendfile on;
+    tcp_nopush on;
+    add_header Accept-Ranges bytes;
+    access_log off;
+}
+
+# 可选：OrthoFinder 大文件若改为 X-Accel 时启用（当前 v1 由 Django stream_file）。
+# location ^~ /internal-orthofinder/ {
+#     internal;
+#     alias __BACKEND_DIR__/data/Orthofinder/;
+#     sendfile on;
+#     access_log off;
+# }
+
+# ---------------------------------------------------------------------------
+# 2. 共线性预计算文件（SyntenyTrack 直接读取，含 .anchors/.bed/GFF/synteny.json）
+#    指向 scripts/build_synteny_public.py 生成的软链公共树；不要直接 alias
+#    backend/data/synteny（那里有 *.last / *.pdf 等不应公开的大中间文件）。
+#    URL 形态：/synteny/<source>_to_<target>/work/<file>
+# ---------------------------------------------------------------------------
+location ^~ /synteny/ {
+    alias __BACKEND_DIR__/static/synteny/;
+    sendfile on;
+    tcp_nopush on;
+    add_header Accept-Ranges bytes;
+    expires 7d;
+    access_log off;
+}
+
+# ---------------------------------------------------------------------------
+# 3. TF/TR 系统发生树 Newick 文本
+#    URL: /CottonOGD_api/tf_tree/tree/genome/<genome>/<TF|TR>/<name>.treefile
+#    必须比 /CottonOGD_api/ 的前缀更长，nginx 自动优先匹配。
+# ---------------------------------------------------------------------------
+location ^~ /CottonOGD_api/tf_tree/ {
+    alias __BACKEND_DIR__/data/tf_phylogeny/;
+    default_type text/plain;
+    charset utf-8;
+    expires 7d;
+    access_log off;
+}
+
+# ---------------------------------------------------------------------------
+# 4. JBrowse 大文件：nginx 直出（比站点既有 /jbrowse/ 反代更具体）
+# ---------------------------------------------------------------------------
+location ^~ /jbrowse/large/ {
+    alias __BACKEND_DIR__/static/jbrowse/data/;
+    sendfile on;
+    tcp_nopush on;
+    add_header Accept-Ranges bytes;
+    expires 7d;
+    access_log off;
+}
+
+# /static/jbrowse/data/... 已由站点既有 location ^~ /static/jbrowse/ 覆盖；
+# 若该 location 不存在，再启用下面这段：
+# location ^~ /static/jbrowse/data/ {
+#     alias __BACKEND_DIR__/static/jbrowse/data/;
+#     sendfile on;
+#     add_header Accept-Ranges bytes;
+#     access_log off;
+# }
+
+# ---------------------------------------------------------------------------
+# 5. v1 API 反向代理与超时
+# ---------------------------------------------------------------------------
+location ^~ /CottonOGD_api/ {
+    proxy_pass __DJANGO_UPSTREAM__;
+    proxy_http_version 1.1;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host  $host;
+
+    client_max_body_size 64m;      # 文件上传；按需调整
+    proxy_read_timeout 180s;
+    proxy_send_timeout 180s;
+    # X-Accel-Redirect 由 nginx 自动处理，无需额外指令
+}
+
+# AI 对话：LLM 慢，单独放宽
+location ^~ /CottonOGD_api/api/v1/ai/ {
+    proxy_pass __DJANGO_UPSTREAM__;
+    proxy_http_version 1.1;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+}
+
+# BLAST / 结构搜索 / 坐标转换：子进程耗时更长
+location ^~ /CottonOGD_api/api/v1/blast/ {
+    proxy_pass __DJANGO_UPSTREAM__;
+    proxy_http_version 1.1;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+}
+
+location ^~ /CottonOGD_api/api/v1/structure/ {
+    proxy_pass __DJANGO_UPSTREAM__;
+    proxy_http_version 1.1;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+}
+
+location ^~ /CottonOGD_api/api/v1/conversion/ {
+    proxy_pass __DJANGO_UPSTREAM__;
+    proxy_http_version 1.1;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+}
+
+# ---------------------------------------------------------------------------
+# 6. 旧下载别名（保留兼容；前端新代码请用 v1/files/genome/...）
+# ---------------------------------------------------------------------------
+location ^~ /download_genome/ {
+    proxy_pass __DJANGO_UPSTREAM__;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 600s;
+    proxy_buffering off;
+}

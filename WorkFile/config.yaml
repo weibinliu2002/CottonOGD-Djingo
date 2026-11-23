@@ -13,7 +13,7 @@ validate:
 
 tools:
   python: /data/web/CottonOGD/OGD/backend/venv/bin/python
-  snakemake: /data/wbliu/soft/home/.conda/envs/snakemake/bin/snakemake
+  snakemake: /data/web/CottonOGD/OGD/backend/venv/bin/snakemake
   # User-specified longest-protein implementation (do not reimplement).
   longest_protein_by_gene: /home/web/bin/longest_protein_by_gene.py
   busco: /data/wbliu/soft/home/.conda/envs/busco/bin/busco
@@ -106,10 +106,11 @@ modules:
     search: diamond
 
 # ---------------------------------------------------------------------------
-# id_map module: NCBI-metadata-assisted subgenome split + nf-LO Chain generation
+# id_map module: whole-genome nf-LO Chain generation (optional subgenome split)
 # ---------------------------------------------------------------------------
 # This module reads metadata/cotton_core_liftover_pairs.tsv and produces
-# chromosome/NCBI mapping, At/Dt subgenome FASTA splits, and nf-LO Chain files.
+# whole-genome nf-LO Chain files by default. At/Dt mapping and FASTA-splitting
+# rules are retained and can be re-enabled with use_subgenomes: true.
 # Coordinate conversion (UCSC liftOver / CrossMap / GFF3 / BED / VCF) is NOT
 # part of this workflow; it is handled by the future web service using these
 # Chain files. See WorkFile/metadata/id_map/README.md.
@@ -124,21 +125,28 @@ id_map:
   nflo_dir: /data/wbliu/soft/nf-LO           # nf-LO install dir
   nextflow_bin: /data/web/CottonOGD/OGD/WorkFile/.bin/nextflow
   nflo_version: "1.8.8"
-  aligner: lastz                             # keep validated aligner; do not change
+  use_subgenomes: false       # default: align complete genome FASTAs
+  # run_prep: per-genome At/Dt assignment metadata (assign_subgenome). It is
+  # only needed to split tetraploid FASTAs, i.e. when use_subgenomes: true.
+  run_prep: false
+  same_species_aligner: gsalign
+  different_species_aligner: mm2plus
+  same_species_distance: near
+  different_species_distance: medium
   # Chain-generation scope: 'test' runs only the configured test_pairs;
   # 'all' runs every directional task in the pairs TSV; or list explicit
   # (source, target) tuples.
-  pairs: test
+  pairs: all
   test_pairs:
   - [G.hirsutumAD1_TM-1_HAU_v1.1, G.hirsutumAD1_TM-1_HAU_v1]
-  # nf-LO resource limits (nf-LO spawns its own LASTZ jobs; keep -j modest to
+  # nf-LO resource limits (nf-LO spawns its own alignment jobs; keep -j modest to
   # avoid over-subscription: Snakemake -j should not exceed total cores / max_cpus)
-  nflo_max_cpus: 16
+  nflo_max_cpus: 20
   nflo_max_memory: "64.GB"
-  # Cap simultaneous nextflow tasks (LASTZ). Without it nextflow launched ~72
+  # Cap simultaneous nextflow tasks. Without it nextflow launched ~72
   # concurrent jobs and peaked at 501 GB RAM (machine total: 503 GB).
-  nflo_max_forks: 16
-  nflo_threads: 16
+  nflo_max_forks: 10
+  nflo_threads: 20
   nflo_mem_mb: 64000
   # Manual At/Dt chromosome mapping for genomes where NCBI or name rules cannot
   # determine the subgenome reliably. Keys are genome_id; each lists the
@@ -148,6 +156,90 @@ id_map:
   #   G.hirsutumAD1_TM-1_HAU_v1:
   #     At: [Ghir_A01, Ghir_A02]
   #     Dt: [Ghir_D01, Ghir_D02]
+
+# ---------------------------------------------------------------------------
+# MEME motif discovery (per iTAK family/subfamily and per OrthoFinder OG)
+# ---------------------------------------------------------------------------
+# Each group is analysed independently. iTAK groups are pooled across all
+# enabled genomes in samples.yaml; TF and TR are kept separate. The workflow
+# writes <results_dir>/groups (group FASTA + manifest), <results_dir>/out
+# (raw meme.xml/mast.xml + metrics.json per group) and <results_dir>/summary.
+#
+# MEME 5.5.9 here was built with an unavailable HTML helper, so MEME exits
+# non-zero after writing a valid meme.xml; run_meme.py accepts that and the
+# metrics record exit_code. MEME_DATA_DIR must point at the suite 'etc' dir
+# (prior30.plib lives there).
+meme:
+  enabled: true
+  results_dir: meme
+  meme_bin: /data/wbliu/soft/meme-5.5.9/src/meme
+  mast_bin: /data/wbliu/soft/meme-5.5.9/src/mast
+  meme_data_dir: /data/wbliu/soft/meme-5.5.9/etc
+  run_mast: true
+  # Hard subprocess timeout (seconds); keep slightly above params.time.
+  timeout: 15000
+  itak:
+    enabled: true
+    # Classification is taken from results/genome/<sp>/annotation/itak when
+    # present, otherwise from <legacy_dir>/<species>.pro/tf_classification.txt.
+    legacy_dir: /data/wbliu/data/CottonOGD/iTAK/iTAK_result
+    legacy_dirname: "{species}.pro"
+    include_family: true
+    include_subfamily: true
+    min_sequences: 3
+    threads: 4
+    # "尽可能多地找 motif": 20 motifs, E-value filter, dmix prior.
+    params:
+      mod: zoops
+      nmotifs: 20
+      minw: 6
+      maxw: 30
+      minsites: 5
+      maxsites: 500
+      evt: 1
+      objfun: classic
+      markov_order: 0
+      prior: dmix
+      spmap: pam
+      time: 14400
+    subfamily_params:
+      mod: zoops
+      nmotifs: 20
+      minw: 6
+      maxw: 25
+      minsites: 5
+      maxsites: 300
+      evt: 1
+      objfun: classic
+      markov_order: 0
+      prior: dmix
+      spmap: pam
+      time: 14400
+  orthofinder:
+    # backend/data/Orthofinder -> Results_Nov01_1 (377,242 OG FASTA,
+    # about 199k with >= 3 sequences). enable runs all OG passing filters;
+    # use max_groups / shard_index+shard_count to bound a batch.
+    enabled: true
+    dir: /data/web/CottonOGD/OGD/backend/data/Orthofinder
+    min_sequences: 3
+    max_sequences: 0          # 0 = no upper bound
+    max_groups: 0             # 0 = all OG passing the filters
+    shard_index: 0
+    shard_count: 1
+    threads: 2
+    params:
+      mod: zoops
+      nmotifs: 15
+      minw: 5
+      maxw: 30
+      minsites: 3
+      maxsites: 500
+      evt: 1
+      objfun: classic
+      markov_order: 0
+      prior: dmix
+      spmap: pam
+      time: 14400
 
 resources:
   default:    {threads: 1,  mem_mb: 2000}
@@ -165,6 +257,7 @@ resources:
   jbrowse:    {threads: 2,  mem_mb: 8000}
   orthofinder: {threads: 32, mem_mb: 500000}
   nflo:       {threads: 16, mem_mb: 64000}
+  meme:       {threads: 4,  mem_mb: 8000}
 
 # Reuse results that were already computed outside this workflow.
 # Each entry points at a legacy root holding one directory per species.
@@ -218,7 +311,7 @@ synteny:
   enabled: true
   results_dir: results/synteny          # under base_dir
   # which pairs to compute: 'test' | 'all' | explicit list of (source,target)
-  pairs: test
+  pairs: all
   test_pairs:
   - [G.hirsutumAD1_TM-1_HAU_v1.1, G.hirsutumAD1_TM-1_ZJU_v1.1T2T]
   python: /data/web/CottonOGD/OGD/backend/venv/bin/python
