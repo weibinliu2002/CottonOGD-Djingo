@@ -319,57 +319,24 @@ class AnnotationDetail(models.Model):
         return f"{self.source.name}:{self.annotation_id}"
 
 
-class AnnotationEntry(models.Model):
-    """v2：注释条目表（source + accession 唯一），对应 annotation_entry。"""
+class gene_annotation(models.Model):
+    """表3：基因注释关联表（只存储关联关系，节省空间）"""
     id = models.BigAutoField(primary_key=True)
-    accession = models.CharField(max_length=200)
-    name = models.CharField(max_length=500, blank=True, null=True)
-    description = models.TextField(blank=True, null=True)
-    category = models.CharField(max_length=100, blank=True, null=True)
-    metadata = models.JSONField(blank=True, null=True)
-    source = models.ForeignKey(AnnotationSource, on_delete=models.CASCADE,
-                               related_name='entries')
-
+    id_id = models.ForeignKey(GeneMaster, on_delete=models.CASCADE, to_field='id',db_column='id_id', null=True)
+    genome = models.ForeignKey(Species_info, on_delete=models.CASCADE, to_field='id', null=True)
+    source = models.ForeignKey(AnnotationSource, on_delete=models.CASCADE, to_field='id', null=True)
+    annotation_detail = models.ForeignKey(AnnotationDetail, on_delete=models.CASCADE, null=True)
+    
     class Meta:
-        db_table = 'annotation_entry'
+        db_table = 'gene_annotation'
         indexes = [
-            models.Index(fields=['source', 'accession'],
-                         name='annotation__source__b26089_idx'),
+            models.Index(fields=['id_id']),
+            models.Index(fields=['source']),
+            models.Index(fields=['annotation_detail']),
         ]
-        constraints = [
-            models.UniqueConstraint(
-                fields=('source', 'accession'),
-                name='annotation_entry_source_accession'),
-        ]
-
+    
     def __str__(self):
-        return f"{self.source_id}:{self.accession}"
-
-
-class GeneAnnotation(models.Model):
-    """v2：基因 -> 注释条目关联表，对应 gene_annotation_v2。"""
-    id = models.BigAutoField(primary_key=True)
-    gene_id = models.BigIntegerField(null=True)
-    annotation_entry_id = models.BigIntegerField(null=True)
-    annotation_run_id = models.CharField(max_length=200, blank=True, null=True)
-    evalue = models.FloatField(blank=True, null=True)
-    score = models.FloatField(blank=True, null=True)
-    hit_rank = models.IntegerField(blank=True, null=True)
-    extra = models.JSONField(blank=True, null=True)
-    source = models.ForeignKey(AnnotationSource, null=True,
-                               on_delete=models.CASCADE)
-
-    class Meta:
-        db_table = 'gene_annotation_v2'
-        indexes = [
-            models.Index(fields=['gene_id'],
-                         name='gene_annota_gene_id_9f4539_idx'),
-            models.Index(fields=['annotation_entry_id'],
-                         name='gene_annota_annotat_e90534_idx'),
-        ]
-
-    def __str__(self):
-        return f"{self.gene_id}:{self.annotation_entry_id}"
+        return f"{self.id_id}:{self.source.name if self.source else 'None'}"
 
 class gene_go(models.Model):
     id = models.BigAutoField(primary_key=True)
