@@ -63,6 +63,7 @@ const TFView = () => import('@/views/tools/TFView.vue')
 const TRView = () => import('@/views/tools/TRView.vue')
 const PrimerView = () => import('@/views/tools/PrimerView.vue')
 const ConversionView = () => import('@/views/tools/ConversionView.vue')
+const MotifView = () => import('@/views/tools/MotifView.vue')
 
 const TreeView = () => import('@/views/test/tree.vue')
 
@@ -474,6 +475,11 @@ const routes = [
     path: '/tools/conversion',
     name: 'CoordinateConversion',
     component: ConversionView
+  },
+  {
+    path: '/tools/motif',
+    name: 'MotifAnalysis',
+    component: MotifView
   },
 
   // Placeholder routes for future features

@@ -3,7 +3,7 @@
 
 - 基因组坐标型序列：data/Genome/genome/{genome}.genome.fa.gz（.fai/.gzi 已就绪）
 - 拼接产物型序列（cdna/cds/pep/mrna/...）：data/Genome/{type}/{genome}.{type}.fa.gz
-  部分物种/类型尚未建立 faidx 索引，此时返回 None，由调用方回退 gene_seq 表（备用）。
+  文件/faidx 索引缺失或参考 ID 不存在时返回 None，由调用方按缺失处理。
 
 坐标约定：GFF 1-based inclusive -> htslib 0-based half-open。
 """
@@ -17,9 +17,10 @@ logger = logging.getLogger(__name__)
 
 GENOME_ROOT = settings.BASE_DIR / 'data' / 'Genome'
 
-# gene_type（gene_seq 表用名）-> (子目录, 文件名模板)；'pro' 对应 pep 目录
+# gene_type -> (子目录, 文件名模板)；'pro' 对应 pep 目录
 SEQ_TYPE_FILES = {
     'genome': ('genome', '{genome}.genome.fa.gz'),
+    'gene': ('gene', '{genome}.gene_genome.fa.gz'),  # 基因区序列（参考 ID=基因名）
     'cdna': ('cdna', '{genome}.cdna.fa.gz'),
     'cds': ('cds', '{genome}.cds.fa.gz'),
     'pro': ('pep', '{genome}.pro.fa.gz'),

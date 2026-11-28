@@ -26,6 +26,8 @@ for _sid in _sample_ids:
         _targets.append(os.path.join(RESULTS_DIR, _sid, "longest", "longest_check.json"))
     if config.get("upload", {}).get("enabled", True):
         _targets.append(os.path.join(RESULTS_DIR, _sid, "upload", "upload_report.json"))
+    if config.get("phylogeny", {}).get("enabled", False):
+        _targets.append(os.path.join(RESULTS_DIR, _sid, "phylogeny", "phylogeny.done"))
     if module_enabled("jbrowse"):
         _targets.append(os.path.join(RESULTS_DIR, _sid, "jbrowse", "jbrowse.done"))
         if module_opt("jbrowse", "tracks", True):
@@ -56,8 +58,11 @@ if module_enabled("blast"):
 include: "workflow/rules/upload.smk"
 include: "workflow/rules/report.smk"
 
+if config.get("phylogeny", {}).get("enabled", False):
+    include: "workflow/rules/phylogeny.smk"
+
 if config.get("meme", {}).get("enabled", False):
-    include: "workflow/rules/meme.smk"
+    include: "workflow/rules/meme_species.smk"
 
 if module_enabled("orthofinder"):
     include: "workflow/rules/orthofinder.smk"
@@ -71,20 +76,42 @@ if config.get("synteny", {}).get("enabled", False):
 # ---------------------------------------------------------------------------
 # Late-bound targets from conditionally included modules
 # ---------------------------------------------------------------------------
-# synteny: request each pair's synteny.json so jcvi MCscan runs by default
+# synteny: request every pair's synteny.json (cross-pairs plus each genome vs
+# itself) so jcvi MCscan runs by default.
 if config.get("synteny", {}).get("enabled", False):
     for _p in _synteny_targets():
         _targets.append(os.path.join(_pair_dir(_p), "synteny.json"))
+    # self-pairs (genome vs itself) for within-genome microsynteny lookups
+    for _gid in _self_genomes:
+        _targets.append(
+            os.path.join(_pair_dir({"source_id": _gid, "target_id": _gid}),
+                         "synteny.json")
+        )
 
 # id_map: same target set as `all_id_map` (prep metadata + nf-LO chains +
 # validation + chain index + summary), so the default run includes them.
 if config.get("id_map", {}).get("enabled", False):
     _targets.extend(_all_id_map_targets)
 
-# meme: summary depends on every per-group output; the group list is produced
-# by the `prepare_meme_groups` checkpoint and resolved when the DAG is built.
+# meme: one independent target per species; each target reads that species'
+# pre-split iTAK FASTA files and runs its own family/subfamily groups.
 if config.get("meme", {}).get("enabled", False):
-    _targets.append(os.path.join(MEME_SUMMARY, "summary.json"))
+    _targets.extend(os.path.join(RESULTS_DIR, _sid, "meme", "meme.done")
+                    for _sid in _sample_ids)
+
+rule meme_species_all:
+    """Run per-genome MEME for every selected species."""
+    input:
+        expand(os.path.join(RESULTS_DIR, "{species}", "meme", "meme.done"),
+               species=_sample_ids)
+
+
+rule itak_phylogeny_all:
+    """Run per-genome TF/TR/Kinase phylogeny for every selected species."""
+    input:
+        expand(os.path.join(RESULTS_DIR, "{species}", "phylogeny", "phylogeny.done"),
+               species=_sample_ids)
+
 
 rule all:
     """Build every requested per-species output plus the batch summary."""

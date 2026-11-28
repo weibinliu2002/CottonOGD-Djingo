@@ -1,0 +1,114 @@
+{
+    "input": {
+        "classification_filename": "tf_classification.txt",
+        "kinase_classification_filename": "shiu_classification.txt",
+        "protein_directory": "results/genome",
+        "protein_suffix": ".fa"
+    },
+    "output": {
+        "directory": "results/genome/tf_phylogeny"
+    },
+    "classification": {
+        "protein_id_column": 1,
+        "family_column": 2,
+        "type_column": 3,
+        "path_column": 4,
+        "types": [
+            "TF",
+            "TR",
+            "kinase"
+        ],
+        "exclude_families": []
+    },
+    "msa": {
+        "default": "mafft",
+        "mafft": {
+            "program_type": "msa",
+            "cmd_line": "mafft --localpair --maxiterate 1000 --anysymbol --thread METHODTHREAD INPUT > OUTPUT",
+            "cmd_line_fast": "mafft --anysymbol --thread METHODTHREAD INPUT > OUTPUT",
+            "n_seqs_use_fast": 500
+        },
+        "famsa": {
+            "program_type": "msa",
+            "cmd_line": "famsa INPUT OUTPUT -t METHODTHREAD"
+        }
+    },
+    "trim": {
+        "enabled": false,
+        "default": "trimal",
+        "trimal": {
+            "program_type": "trim",
+            "cmd_line": "trimal -in INPUT -out OUTPUT -automated1"
+        },
+        "trimal_gappyout": {
+            "program_type": "trim",
+            "cmd_line": "trimal -in INPUT -out OUTPUT -gappyout"
+        },
+        "trimal_gt": {
+            "program_type": "trim",
+            "cmd_line": "trimal -in INPUT -out OUTPUT -gt 0.8"
+        }
+    },
+    "tree": {
+        "default": "iqtree3",
+        "iqtree3": {
+            "program_type": "tree",
+            "cmd_line": "iqtree3 -s INPUT --prefix PATH/IDENTIFIER -T METHODTHREAD -m MFP -B 1000 -bnni -quiet",
+            "output_filename": "PATH/IDENTIFIER.treefile"
+        },
+        "fasttree": {
+            "program_type": "tree",
+            "cmd_line": "FastTree -lg INPUT > OUTPUT"
+        }
+    },
+    "automatic": {
+        "msa": [
+            {
+                "max_sequences": 200,
+                "method": "mafft",
+                "mode": "accurate"
+            },
+            {
+                "max_sequences": 500,
+                "method": "mafft",
+                "mode": "fast"
+            },
+            {
+                "max_sequences": 2000,
+                "method": "famsa"
+            },
+            {
+                "max_sequences": 999999999,
+                "method": "famsa"
+            }
+        ],
+        "tree": [
+            {
+                "max_sequences": 500,
+                "method": "iqtree3"
+            },
+            {
+                "max_sequences": 2000,
+                "method": "iqtree3"
+            },
+            {
+                "max_sequences": 999999999,
+                "method": "veryfasttree"
+            }
+        ]
+    },
+    "runtime": {
+        "threads": 8,
+        "jobs": 4,
+        "keep_alignment": true,
+        "keep_trimmed": true,
+        "keep_intermediate": true,
+        "force": false,
+        "min_sequences_for_alignment": 2,
+        "min_sequences_for_tree": 4,
+        "min_trimmed_sites": 50,
+        "min_trimmed_retention": 0.2,
+        "fail_on_overtrim": false,
+        "fallback_to_untrimmed": false
+    }
+}

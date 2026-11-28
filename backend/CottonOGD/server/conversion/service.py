@@ -1,0 +1,737 @@
+"""基因组坐标 / 基因 ID 转换工具（id_map 流程产物 + liftOver / CrossMap）。
+
+工作流 ``id_map`` 用 nf-LO 生成 Chain 文件（``chainnet/liftover.chain``）。
+本模块**不在 Python 里实现坐标换算**，转换一律交给成熟工具：
+
+* ``tool=liftover`` —— 调用外部 ``liftOver`` 可执行文件（C 程序，单次 ~0.3s）；
+* ``tool=crossmap`` —— 调用 CrossMap 的 Python 实现 ``cmmodule``
+  （``CrossMap region`` 内部用的就是同一套 ``read_chain_file`` /
+  ``map_coordinates``），并在**进程内缓存解析后的 chain 索引**。
+
+为什么 crossmap 用库而不是子进程
+--------------------------------
+CrossMap 0.7.3 的 CLI **不支持预构建/持久化索引**：每次调用都要重新解析
+chain（14MB / 180 万 block 实测：文本解析 3.3s + 构建 IntervalTree 22s，
+共 ~26s，而真正查询只要 0.1ms）。索引是 bx-python 的 C 扩展对象，无法
+pickle 落盘。因此唯一能"提前构建索引"的方式是在长驻进程里缓存它：
+首次加载 ~26s，之后每次查询 ~0.1ms。索引按 (路径, mtime, size) 失效，
+chain 文件更新后自动重建。可用 ``ID_MAP_CHAIN_CACHE_SIZE`` 控制缓存条数
+（每条链约占数百 MB 内存，默认 2）。
+
+Chain 是**单向**的：一个 chain 文件只支持其原生方向
+``source -> target``（与 liftOver / CrossMap 语义一致）。反向转换需要
+workflow 生成另一方向的 chain。
+
+坐标系约定
+----------
+对外接口统一 **1-based inclusive**（与 GFF3 / 网站 ``chr:start-end`` 一致）；
+BED / chain 内部是 **0-based half-open**，在本模块写出/解析 BED 时换算。
+
+环境变量
+--------
+``ID_MAP_CHAIN_ROOTS``      用 ``:`` 分隔的 chain 根目录
+``ID_MAP_CHAIN_INDEX``      chain_index.tsv 路径
+``LIFTOVER_BIN``            liftOver 可执行文件路径
+``CROSSMAP_BIN``            CrossMap 可执行文件（库不可用时回退用）
+``ID_MAP_CHAIN_CACHE_SIZE`` 进程内 chain 索引缓存条数（默认 2）
+``ID_MAP_CONVERSION_TIMEOUT`` liftOver 子进程超时秒数（默认 300）
+``ID_MAP_PRELOAD_CHAINS``   ``1`` 预热显式登记的链，``all`` 预热所有已发现链
+"""
+from __future__ import annotations
+
+import csv
+import json
+import logging
+import os
+import re
+import shutil
+import tempfile
+from functools import lru_cache
+
+from django.conf import settings
+
+from CottonOGD.common.errors import (
+    ConfigurationError,
+    InvalidValueError,
+    NotFoundError,
+    UpstreamError,
+    ValidationError,
+)
+from CottonOGD.common.ids import clean_gene_id, dedupe, split_ids
+from CottonOGD.common.subprocess import run_cmd
+from CottonOGD.models import GeneMaster
+from CottonOGD.server.files.gff_tabix import (
+    fetch_genes_in_region, fetch_gene_coords)
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Chain 文件定位
+# ---------------------------------------------------------------------------
+_BASE_DIR = str(settings.BASE_DIR)
+_REPO_ROOT = os.path.dirname(_BASE_DIR)
+
+_DEFAULT_CHAIN_ROOTS = [
+    os.path.join(_BASE_DIR, 'data', 'Conversion'),
+    os.path.join(_REPO_ROOT, 'WorkFile', 'results', 'id_map', 'chain'),
+    os.path.join(_REPO_ROOT, 'WorkFile', 'test'),
+]
+_env_roots = os.environ.get('ID_MAP_CHAIN_ROOTS', '').strip()
+CHAIN_ROOTS = [p for p in _env_roots.split(os.pathsep) if p] or _DEFAULT_CHAIN_ROOTS
+
+_DEFAULT_CHAIN_INDEX = os.path.join(
+    _REPO_ROOT, 'WorkFile', 'results', 'id_map', 'chain_index.tsv')
+CHAIN_INDEX_TSV = os.environ.get('ID_MAP_CHAIN_INDEX', _DEFAULT_CHAIN_INDEX)
+
+# 显式登记（测试用）。Chain 原生方向：source -> target。
+_EXPLICIT_CHAINS = {
+    ('G.hirsutumAD1_Jin668_HAU_v1T2T', 'G.hirsutumAD1_TM-1_HAU_v1.1'):
+        os.path.join(_REPO_ROOT, 'WorkFile', 'test', 'TM-1_JIN668',
+                     'chainnet', 'liftover.chain'),
+}
+
+_PAIR_DIR_RE = re.compile(r'^(.+)_to_(.+)$')
+
+_SKIP_SUBDIRS = {'work', 'reports', 'stats', 'maf', 'rawchain',
+                 'singlechains', 'genome2bit', 'chainnet'}
+
+
+def _find_chain_file(pair_dir):
+    """在 ``{source}_to_{target}/`` 目录下找最终的 liftover.chain。"""
+    candidates = [
+        os.path.join(pair_dir, 'chainnet', 'liftover.chain'),
+        os.path.join(pair_dir, 'liftover.chain'),
+    ]
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
+            return candidate
+    try:
+        for sub in sorted(os.listdir(pair_dir)):
+            if sub in _SKIP_SUBDIRS:
+                continue
+            candidate = os.path.join(pair_dir, sub, 'liftover.chain')
+            if os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
+                return candidate
+    except OSError:
+        pass
+    return None
+
+
+def discover_chains():
+    """返回 {(source_id, target_id): chain_path}。每次请求重新扫描目录。"""
+    registry = {key: path for key, path in _EXPLICIT_CHAINS.items()
+                if os.path.isfile(path)}
+    # 1) workflow 权威索引
+    if os.path.isfile(CHAIN_INDEX_TSV):
+        try:
+            with open(CHAIN_INDEX_TSV, 'r', encoding='utf-8') as fh:
+                for row in csv.DictReader(fh, delimiter='\t'):
+                    src = (row.get('source_id') or '').strip()
+                    tgt = (row.get('target_id') or '').strip()
+                    path = (row.get('chain_path') or '').strip()
+                    if src and tgt and path and os.path.isfile(path):
+                        registry.setdefault((src, tgt), path)
+        except OSError as exc:
+            logger.warning('读取 chain_index.tsv 失败: %s', exc)
+    # 2) 目录扫描
+    for root in CHAIN_ROOTS:
+        if not os.path.isdir(root):
+            continue
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for entry in entries:
+            match = _PAIR_DIR_RE.match(entry)
+            if not match:
+                continue
+            src, tgt = match.group(1), match.group(2)
+            if (src, tgt) in registry:
+                continue
+            chain = _find_chain_file(os.path.join(root, entry))
+            if chain:
+                registry[(src, tgt)] = chain
+    return registry
+
+
+def resolve_chain(source_genome, target_genome):
+    """按 (source, target) 精确匹配**单链方向**，返回 chain_path 或 None。"""
+    return discover_chains().get((source_genome, target_genome))
+
+
+def require_chain(source_genome, target_genome):
+    """校验基因组参数并返回 chain 路径；缺失时抛业务异常。"""
+    if not source_genome or not target_genome:
+        raise ValidationError('source_genome 和 target_genome 必填')
+    chain_path = resolve_chain(source_genome, target_genome)
+    if chain_path is None:
+        raise NotFoundError(
+            f'没有 {source_genome} -> {target_genome} 的 chain 文件',
+            details={'available': [f'{s} -> {t}' for (s, t) in discover_chains()]})
+    return chain_path
+
+
+# ---------------------------------------------------------------------------
+# CrossMap 进程内索引缓存（"提前构建索引"）
+# ---------------------------------------------------------------------------
+def _chain_cache_size():
+    try:
+        return max(1, int(os.environ.get('ID_MAP_CHAIN_CACHE_SIZE', '2')))
+    except (TypeError, ValueError):
+        return 2
+
+
+@lru_cache(maxsize=_chain_cache_size())
+def _load_chain_cached(chain_path, mtime_ns, size):
+    """按 (路径, mtime, size) 缓存 CrossMap 解析出的 chain 索引。
+
+    注意：不能用更大的 maxsize 随意堆叠，每条链的 IntervalTree 约占数百 MB。
+    """
+    from cmmodule.utils import read_chain_file
+    maps, target_sizes, source_sizes = read_chain_file(chain_path)
+    return maps, target_sizes, source_sizes
+
+
+def load_chain(chain_path):
+    stat = os.stat(chain_path)
+    return _load_chain_cached(chain_path, stat.st_mtime_ns, stat.st_size)
+
+
+def preload_chains(scope='explicit'):
+    """在调用线程中预热 chain 索引（供启动后台线程 / 管理命令使用）。
+
+    scope: ``explicit`` 只预热显式登记的链；``all`` 预热所有已发现的链。
+    """
+    if scope == 'all':
+        targets = list(discover_chains().values())
+    else:
+        targets = [path for (src, tgt), path in _EXPLICIT_CHAINS.items()
+                   if os.path.isfile(path)]
+    loaded = []
+    for path in dict.fromkeys(targets):
+        try:
+            load_chain(path)
+            loaded.append(path)
+        except Exception as exc:  # 预热失败不应影响服务启动
+            logger.warning('预热 chain 索引失败 %s: %s', path, exc)
+    return loaded
+
+
+# ---------------------------------------------------------------------------
+# 外部转换程序（liftOver 子进程 / CrossMap 库）
+# ---------------------------------------------------------------------------
+_LIFTOVER_BIN = (os.environ.get('LIFTOVER_BIN') or shutil.which('liftOver')
+                 or '/home/web/bin/liftOver')
+_VENV_CROSSMAP = os.path.join(_BASE_DIR, 'venv', 'bin', 'CrossMap')
+_CROSSMAP_BIN = (os.environ.get('CROSSMAP_BIN')
+                 or (_VENV_CROSSMAP if os.path.isfile(_VENV_CROSSMAP) else None)
+                 or shutil.which('CrossMap'))
+
+DEFAULT_TOOL = 'crossmap'
+DEFAULT_MIN_MATCH = 0.95        # liftOver -minMatch
+DEFAULT_MIN_MAP_RATIO = 0.0     # CrossMap -r
+TOOL_TIMEOUT = int(os.environ.get('ID_MAP_CONVERSION_TIMEOUT', '300'))
+
+_TOOL_ALIASES = {
+    'liftover': 'liftover', 'lift': 'liftover', 'ucsc': 'liftover',
+    'crossmap': 'crossmap', 'cm': 'crossmap',
+}
+
+
+@lru_cache(maxsize=1)
+def crossmap_lib_available():
+    try:
+        import cmmodule.utils  # noqa: F401
+        return True
+    except Exception:  # pragma: no cover - 未安装时回退 CLI
+        return False
+
+
+def available_tools():
+    liftover = (_LIFTOVER_BIN if _LIFTOVER_BIN
+                and os.path.isfile(_LIFTOVER_BIN)
+                and os.access(_LIFTOVER_BIN, os.X_OK) else None)
+    if crossmap_lib_available():
+        crossmap = 'cmmodule'
+    elif _CROSSMAP_BIN and os.path.isfile(_CROSSMAP_BIN):
+        crossmap = _CROSSMAP_BIN
+    else:
+        crossmap = None
+    return {'liftover': liftover, 'crossmap': crossmap}
+
+
+def parse_tool(value):
+    tool = _TOOL_ALIASES.get(str(value or DEFAULT_TOOL).strip().lower())
+    if tool is None:
+        raise InvalidValueError('tool 必须是 liftover 或 crossmap')
+    if available_tools().get(tool) is None:
+        raise ConfigurationError(f'服务端未找到 {tool} 可执行文件/库')
+    return tool
+
+
+def parse_float(value, name, default):
+    if value in (None, ''):
+        return default
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        raise InvalidValueError(f'{name} 必须是数字')
+
+
+def parse_tool_params(tool=None, min_match=None, min_map_ratio=None):
+    """解析并校验工具参数，返回 (tool, min_match, min_map_ratio)。"""
+    return (parse_tool(tool),
+            parse_float(min_match, 'min_match', DEFAULT_MIN_MATCH),
+            parse_float(min_map_ratio, 'min_map_ratio', DEFAULT_MIN_MAP_RATIO))
+
+
+# ------------------------------- liftOver ---------------------------------
+def _write_bed(rows, path):
+    """rows: [(chrom, start0, end0, name)]，按 chrom/start 排序后写 BED。"""
+    with open(path, 'w', encoding='utf-8') as fh:
+        for chrom, start0, end0, name in sorted(rows, key=lambda r: (r[0], r[1])):
+            fh.write(f'{chrom}\t{start0}\t{end0}\t{name}\n')
+
+
+def _parse_mapped_bed(path):
+    """解析映射后的 BED -> {name: [ {chr,start,end,map_ratio}, ... ]}（1-based）。"""
+    mapped = {}
+    if not os.path.isfile(path):
+        return mapped
+    with open(path, 'r', encoding='utf-8') as fh:
+        for line in fh:
+            if not line.strip() or line.startswith('#'):
+                continue
+            fields = line.rstrip('\n').split('\t')
+            if len(fields) < 3:
+                fields = line.split()
+            if len(fields) < 3:
+                continue
+            try:
+                start0, end0 = int(fields[1]), int(fields[2])
+            except ValueError:
+                continue
+            name = fields[3] if len(fields) > 3 else ''
+            ratio = None
+            for extra in fields[4:]:
+                if extra.startswith('map_ratio='):
+                    try:
+                        ratio = float(extra.split('=', 1)[1])
+                    except (ValueError, IndexError):
+                        pass
+            mapped.setdefault(name, []).append({
+                'chr': fields[0], 'start': start0 + 1, 'end': end0,
+                'map_ratio': ratio,
+            })
+    return mapped
+
+
+def run_liftover(chain_path, bed_rows, min_match):
+    """调用 liftOver 子进程，返回 {name: [interval, ...]}（1-based）。"""
+    if not (_LIFTOVER_BIN and os.path.isfile(_LIFTOVER_BIN)):
+        raise ConfigurationError('服务端未找到 liftOver 可执行文件')
+    workdir = tempfile.mkdtemp(prefix='idmap_conv_')
+    try:
+        in_bed = os.path.join(workdir, 'in.bed')
+        out_bed = os.path.join(workdir, 'out.bed')
+        unmap_bed = os.path.join(workdir, 'unmap.bed')
+        _write_bed(bed_rows, in_bed)
+        cmd = [_LIFTOVER_BIN, in_bed, chain_path, out_bed, unmap_bed,
+               f'-minMatch={min_match}']
+        try:
+            run_cmd(cmd, timeout=TOOL_TIMEOUT, cwd=workdir, tool_name='liftOver')
+        except UpstreamError as exc:
+            raise UpstreamError(f'liftOver 执行失败: {exc.message}')
+        return _parse_mapped_bed(out_bed)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def run_crossmap_cli(chain_path, bed_rows, min_map_ratio):
+    """CrossMap 库不可用时的 CLI 回退，返回 {name: [interval, ...]}。"""
+    if not (_CROSSMAP_BIN and os.path.isfile(_CROSSMAP_BIN)):
+        raise ConfigurationError('服务端未找到 CrossMap 可执行文件')
+    workdir = tempfile.mkdtemp(prefix='idmap_conv_')
+    try:
+        in_bed = os.path.join(workdir, 'in.bed')
+        out_bed = os.path.join(workdir, 'out.bed')
+        _write_bed(bed_rows, in_bed)
+        cmd = [_CROSSMAP_BIN, 'region']
+        if min_map_ratio:
+            cmd += ['-r', str(min_map_ratio)]
+        cmd += [chain_path, in_bed, out_bed]
+        try:
+            run_cmd(cmd, timeout=TOOL_TIMEOUT, cwd=workdir,
+                    tool_name='CrossMap')
+        except UpstreamError as exc:
+            raise UpstreamError(f'CrossMap 执行失败: {exc.message}')
+        return _parse_mapped_bed(out_bed)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+# ------------------------------- CrossMap ---------------------------------
+def _crossmap_segments(maps, chrom, start, end, strand='+'):
+    """CrossMap ``map_coordinates``：1-based -> 0-based 查询，返回分段（1-based）。"""
+    from cmmodule.utils import map_coordinates
+    raw = map_coordinates(maps, chrom, start - 1, end,
+                          q_strand=strand, chrom_style='a')
+    if not raw:
+        return []
+    segments = []
+    for i in range(0, len(raw) - 1, 2):
+        q, t = raw[i], raw[i + 1]
+        segments.append({
+            'source_chr': q[0], 'source_start': q[1] + 1, 'source_end': q[2],
+            'target_chr': t[0], 'target_start': t[1] + 1, 'target_end': t[2],
+            'strand': t[3],
+        })
+    return segments
+
+
+def _group_target_intervals(segments):
+    """同一 target 染色体的多段合并为一条区间（按覆盖碱基数排序）。"""
+    grouped = {}
+    for seg in segments:
+        chrom = seg['target_chr']
+        bases = seg['target_end'] - seg['target_start'] + 1
+        item = grouped.get(chrom)
+        if item is None:
+            grouped[chrom] = {'chr': chrom, 'start': seg['target_start'],
+                              'end': seg['target_end'], 'bases': bases}
+        else:
+            item['start'] = min(item['start'], seg['target_start'])
+            item['end'] = max(item['end'], seg['target_end'])
+            item['bases'] += bases
+    ordered = sorted(grouped.values(), key=lambda x: (-x['bases'], x['chr']))
+    for item in ordered:
+        item.pop('bases', None)
+    return ordered
+
+
+# ------------------------------- 结果整理 ---------------------------------
+def dedupe_intervals(hits):
+    seen, out = set(), []
+    for hit in hits:
+        key = (hit['chr'], hit['start'], hit['end'])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({'chr': hit['chr'], 'start': hit['start'], 'end': hit['end']})
+    out.sort(key=lambda x: (x['chr'], x['start']))
+    return out
+
+
+def _region_result(tool, source_genome, target_genome, chrom, start, end,
+                   strand, target_intervals, map_ratio=None):
+    """把某个查询的命中整理成与参考实现一致的返回结构。"""
+    if not target_intervals:
+        state = 'unmapped'
+    elif map_ratio is not None and map_ratio < 1:
+        state = 'partial'
+    elif len(target_intervals) > 1:
+        state = 'split'
+    else:
+        state = 'mapped'
+
+    segments = [
+        {'target_chr': iv['chr'], 'target_start': iv['start'],
+         'target_end': iv['end']}
+        for iv in target_intervals
+    ]
+    return {
+        'query': {'genome': source_genome, 'chr': chrom,
+                  'start': start, 'end': end, 'strand': strand},
+        'target_genome': target_genome,
+        'tool': tool,
+        'status': state,
+        'found': bool(target_intervals),
+        'map_ratio': map_ratio,
+        'target_interval': target_intervals[0] if len(target_intervals) == 1 else None,
+        'target_intervals': target_intervals,
+        'segments': segments,
+    }
+
+
+def map_query(tool, chain_path, chrom, start, end, strand='+',
+              min_match=DEFAULT_MIN_MATCH,
+              min_map_ratio=DEFAULT_MIN_MAP_RATIO):
+    """单个区间的转换，返回 (target_intervals, map_ratio)。"""
+    if tool == 'liftover':
+        mapped = run_liftover(chain_path, [(chrom, start - 1, end, 'q')],
+                              min_match)
+        return dedupe_intervals(mapped.get('q', [])), None
+
+    if crossmap_lib_available():
+        maps, _, _ = load_chain(chain_path)
+        segments = _crossmap_segments(maps, chrom, start, end, strand)
+        query_bases = end - start + 1
+        mapped_bases = sum(s['source_end'] - s['source_start'] + 1
+                           for s in segments)
+        ratio = round(mapped_bases / query_bases, 6) if query_bases else 0.0
+        if ratio < min_map_ratio:
+            return [], None
+        return _group_target_intervals(segments), ratio
+
+    mapped = run_crossmap_cli(chain_path, [(chrom, start - 1, end, 'q')],
+                              min_map_ratio)
+    hits = mapped.get('q', [])
+    ratios = [h['map_ratio'] for h in hits if h.get('map_ratio') is not None]
+    return dedupe_intervals(hits), (round(min(ratios), 6) if ratios else None)
+
+
+# ---------------------------------------------------------------------------
+# 基因坐标查询（tabix gff.gz，替代 MySQL gene_info 扫描）
+# ---------------------------------------------------------------------------
+def gene_coords(genome, gene_id):
+    """geneid + genome -> (seqid, start, end, strand)；找不到返回 None。
+
+    优先 tabix 随机检索（data/Genome/gff/{genome}.gff.gz + .tbi）；
+    先确认基因在 GeneMaster 中存在，再从 tabix 取坐标。不依赖 db_id，
+    只需 geneid + genome；兼容带/不带版本后缀的基因名。
+    """
+    gm = GeneMaster.objects.filter(genome__name=genome, geneid=gene_id).first()
+    if gm is None:
+        cleaned = clean_gene_id(gene_id)
+        if cleaned != gene_id:
+            gm = GeneMaster.objects.filter(
+                genome__name=genome, geneid=cleaned).first()
+    target = gm.geneid if gm is not None else gene_id
+    return fetch_gene_coords(genome, target)
+
+
+def genes_in_region(genome, chrom, start, end):
+    """目标基因组落在 [start, end] 内的基因（1-based inclusive）。
+
+    纯 tabix：取该区间全部行，仅保留 type=='gene'；每条带 gene_id、
+    chr/start/end/strand，与调用方预期字段一致。
+    """
+    rows = fetch_genes_in_region(genome, chrom, start, end)
+    return [{
+        'gene_id': r.get('geneid') or '',
+        'chr': r.get('seqid') or chrom,
+        'start': r.get('start', 0),
+        'end': r.get('end', 0),
+        'strand': r.get('strand') or '+',
+    } for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# 参数解析
+# ---------------------------------------------------------------------------
+MAX_BATCH = 5000
+
+
+def _parse_strand(value, default='+'):
+    value = (value or default).strip()
+    return value if value in {'+', '-'} else default
+
+
+def _parse_int(value, name):
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        raise InvalidValueError(f'{name} 必须是整数')
+
+
+def parse_gene_ids(value):
+    return dedupe(split_ids(value))
+
+
+# ---------------------------------------------------------------------------
+# 服务接口
+# ---------------------------------------------------------------------------
+def list_pairs():
+    """列出当前可用的 (source, target) 单链转换对 + 可用工具。"""
+    registry = discover_chains()
+    pairs = [
+        {'source': src, 'target': tgt, 'chain': path}
+        for (src, tgt), path in sorted(registry.items())
+    ]
+    return {
+        'pairs': pairs,
+        'count': len(pairs),
+        'tools': available_tools(),
+        'default_tool': DEFAULT_TOOL,
+    }
+
+
+def _parse_regions(regions):
+    if isinstance(regions, str):
+        try:
+            regions = json.loads(regions)
+        except ValueError:
+            raise InvalidValueError('regions 必须是 JSON 数组')
+    if not isinstance(regions, list):
+        raise InvalidValueError('regions 必须是 JSON 数组')
+    if len(regions) > MAX_BATCH:
+        raise InvalidValueError(f'一次最多 {MAX_BATCH} 个区间')
+    return regions
+
+
+def convert_coordinate(source_genome, target_genome, *, regions=None,
+                       single_region=None, tool=None, min_match=None,
+                       min_map_ratio=None):
+    """区间坐标转换（source -> target）。
+
+    ``regions`` 为 ``[{chr,start,end,strand}, ...]`` 时返回 ``results`` 列表；
+    否则用 ``single_region`` 作为单条查询，返回单条结果对象。
+    """
+    chain_path = require_chain(source_genome, target_genome)
+    tool, min_match, min_map_ratio = parse_tool_params(
+        tool, min_match, min_map_ratio)
+
+    batch = bool(regions)
+    if batch:
+        regions = _parse_regions(regions)
+    else:
+        regions = [single_region or {}]
+
+    parsed = []  # [(index, error, (chrom, start, end, strand))]
+    for idx, region in enumerate(regions):
+        try:
+            chrom = str(region.get('chrom') or region.get('chr') or '').strip()
+            if not chrom:
+                raise InvalidValueError('chrom 必填')
+            start = _parse_int(region.get('start'), 'start')
+            end = _parse_int(region.get('end'), 'end')
+            strand = _parse_strand(region.get('strand'))
+            if start < 1 or end < start:
+                raise InvalidValueError('区间非法：需要 1 <= start <= end')
+        except (AttributeError, InvalidValueError) as exc:
+            parsed.append((idx, str(exc), None))
+            continue
+        parsed.append((idx, None, (chrom, start, end, strand)))
+
+    mapped = {}
+    if tool == 'liftover':
+        bed_rows = []
+        for idx, error, coords in parsed:
+            if coords is None:
+                continue
+            chrom, start, end, _strand = coords
+            bed_rows.append((chrom, start - 1, end, f'q{idx}'))
+        mapped = run_liftover(chain_path, bed_rows, min_match)
+
+    if tool == 'crossmap' and crossmap_lib_available():
+        load_chain(chain_path)  # 预热/复用缓存索引
+
+    results = []
+    for idx, error, coords in parsed:
+        if error is not None:
+            results.append({'error': error,
+                            'input': regions[idx] if batch else None})
+            continue
+        chrom, start, end, strand = coords
+        if tool == 'liftover':
+            intervals = dedupe_intervals(mapped.get(f'q{idx}', []))
+            ratio = None
+        else:
+            intervals, ratio = map_query(
+                tool, chain_path, chrom, start, end, strand,
+                min_match=min_match, min_map_ratio=min_map_ratio)
+        results.append(_region_result(
+            tool, source_genome, target_genome,
+            chrom, start, end, strand, intervals, ratio))
+
+    if batch:
+        return {'chain': chain_path, 'tool': tool,
+                'results': results, 'count': len(results)}
+    result = results[0]
+    result['chain'] = chain_path
+    return result
+
+
+def convert_gene_ids(source_genome, target_genome, gene_ids, *, tool=None,
+                     min_match=None, min_map_ratio=None):
+    """基因 ID 转换（source -> target）。
+
+    流程：geneid -> 源基因坐标（gene_info）-> 工具区间转换
+    -> 目标基因组同位置基因（gene_info 反查）。
+    """
+    chain_path = require_chain(source_genome, target_genome)
+    gene_ids = dedupe(split_ids(gene_ids))
+    if not gene_ids:
+        raise ValidationError('gene_ids 不能为空')
+    if len(gene_ids) > MAX_BATCH:
+        raise InvalidValueError(f'一次最多 {MAX_BATCH} 个基因 ID')
+    tool, min_match, min_map_ratio = parse_tool_params(
+        tool, min_match, min_map_ratio)
+
+    # 1) 源基因坐标
+    source_info = {gene_id: gene_coords(source_genome, gene_id)
+                   for gene_id in gene_ids}
+
+    # 2) 转换
+    named_intervals = {}   # index -> (intervals, ratio)
+    if tool == 'liftover':
+        bed_rows = []
+        for idx, gene_id in enumerate(gene_ids):
+            loc = source_info[gene_id]
+            if loc is not None:
+                chrom, start, end, _strand = loc
+                bed_rows.append((chrom, start - 1, end, f'g{idx}'))
+        mapped = run_liftover(chain_path, bed_rows, min_match)
+        for idx in range(len(gene_ids)):
+            named_intervals[idx] = (
+                dedupe_intervals(mapped.get(f'g{idx}', [])), None)
+    else:
+        if crossmap_lib_available():
+            load_chain(chain_path)
+        for idx, gene_id in enumerate(gene_ids):
+            loc = source_info[gene_id]
+            if loc is None:
+                named_intervals[idx] = ([], None)
+                continue
+            chrom, start, end, strand = loc
+            named_intervals[idx] = map_query(
+                tool, chain_path, chrom, start, end, strand,
+                min_match=min_match, min_map_ratio=min_map_ratio)
+
+    # 3) 反查目标基因
+    results = []
+    mapped_count = 0
+    for idx, gene_id in enumerate(gene_ids):
+        loc = source_info[gene_id]
+        if loc is None:
+            results.append({'gene_id': gene_id, 'status': 'not_found',
+                            'source': None, 'target_genes': [],
+                            'target_intervals': []})
+            continue
+        chrom, start, end, strand = loc
+        source = {'chr': chrom, 'start': start, 'end': end, 'strand': strand}
+        intervals, _ratio = named_intervals[idx]
+        if not intervals:
+            results.append({'gene_id': gene_id, 'status': 'unmapped',
+                            'source': source, 'target_genes': [],
+                            'target_intervals': []})
+            continue
+        target_genes, seen = [], set()
+        for iv in intervals:
+            for gene in genes_in_region(target_genome, iv['chr'],
+                                        iv['start'], iv['end']):
+                if gene['gene_id'] not in seen:
+                    seen.add(gene['gene_id'])
+                    target_genes.append(gene)
+        if target_genes:
+            mapped_count += 1
+            state = 'mapped'
+        else:
+            state = 'no_target_gene'
+        results.append({
+            'gene_id': gene_id,
+            'status': state,
+            'source': source,
+            'target_genes': target_genes,
+            'target_intervals': intervals,
+        })
+
+    return {
+        'source_genome': source_genome,
+        'target_genome': target_genome,
+        'chain': chain_path,
+        'tool': tool,
+        'results': results,
+        'count': len(results),
+        'mapped': mapped_count,
+    }

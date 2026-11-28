@@ -252,7 +252,8 @@
       <template v-if="mode === 'gene'">
         <div v-if="microLayout" class="microsynteny-wrap">
           <div class="microsynteny-hint">
-            {{ t('synteny_micro_window_hint') }} · {{ microLayout.windowLabel }}
+            {{ t('synteny_micro_window_hint') }} · {{ microChartLayout?.windowLabel }}
+            <span v-if="selectedMicroBlockId" class="micro-block-label">{{ selectedMicroBlockId }}</span>
           </div>
           <svg
             class="micro-svg"
@@ -260,26 +261,30 @@
             role="img"
             :aria-label="t('synteny_gene_level_chart')"
           >
-            <!-- 两条轨道的中轴线与坐标刻度 -->
+            <!-- 两条轨道的中轴线与坐标刻度：坐标取自当前选中的 block -->
             <line x1="132" y1="118" x2="1168" y2="118" stroke="#ced4da" />
             <line x1="132" y1="288" x2="1168" y2="288" stroke="#ced4da" />
-            <text x="12" y="70" class="track-label">Ref · {{ microLayout.sourceLabel }}</text>
-            <text x="12" y="240" class="track-label">Query · {{ microLayout.targetLabel }}</text>
-            <g v-for="tick in microLayout.sourceTicks" :key="'st-' + tick.x">
+            <text x="12" y="70" class="track-label">Ref · {{ microChartLayout?.sourceLabel }}</text>
+            <text x="12" y="240" class="track-label">Query · {{ microChartLayout?.targetLabel }}</text>
+            <g v-for="tick in microChartLayout?.sourceTicks ?? []" :key="'st-' + tick.x">
               <line :x1="tick.x" y1="118" :x2="tick.x" y2="124" stroke="#adb5bd" />
               <text :x="tick.x" y="138" class="axis-tick" text-anchor="middle">{{ tick.label }}</text>
             </g>
-            <g v-for="tick in microLayout.targetTicks" :key="'tt-' + tick.x">
+            <g v-for="tick in microChartLayout?.targetTicks ?? []" :key="'tt-' + tick.x">
               <line :x1="tick.x" y1="288" :x2="tick.x" y2="294" stroke="#adb5bd" />
               <text :x="tick.x" y="308" class="axis-tick" text-anchor="middle">{{ tick.label }}</text>
             </g>
 
             <!-- 共线基因连线：悬停显示两端基因与坐标，点击进入结构变异结果 -->
             <g
-              v-for="link in microLayout.links"
+              v-for="link in microChartLayout?.links ?? []"
               :key="link.id"
               class="micro-link"
-              :class="{ query: link.query, inverted: link.inverted }"
+              :class="{
+                query: link.query,
+                inverted: link.inverted,
+                'micro-link-highlight': link.id === highlightedMicroPairKey,
+              }"
             >
               <title>
                 {{ link.source.gene.id }} ({{ link.source.gene.chr }}:{{ link.source.gene.start }}-{{ link.source.gene.end }})
@@ -293,7 +298,7 @@
 
             <!-- source 轨道基因盒：悬停显示基因 ID，点击进入基因详情 -->
             <g
-              v-for="box in microLayout.source"
+              v-for="box in microChartLayout?.source ?? []"
               :key="'s-' + box.gene.id"
               class="micro-gene"
               role="button"
@@ -320,7 +325,7 @@
 
             <!-- target 轨道基因盒：悬停显示基因 ID，点击进入基因详情 -->
             <g
-              v-for="box in microLayout.target"
+              v-for="box in microChartLayout?.target ?? []"
               :key="'t-' + box.gene.id"
               class="micro-gene"
               role="button"
@@ -345,6 +350,8 @@
               <!-- 基因 ID 只在鼠标悬停（SVG title tooltip）显示，不直接展示在基因块上 -->
             </g>
           </svg>
+
+
           <div class="micro-legend">
             <span><i class="micro-swatch source"></i>{{ t('ref') }} gene</span>
             <span><i class="micro-swatch target"></i>{{ t('query') }} gene</span>
@@ -352,15 +359,54 @@
             <span><i class="micro-line-swatch inverted"></i>{{ t('synteny_micro_inversion_hint') }}</span>
           </div>
 
+          <!-- 第一级：共线性 block 列表，点击行切换上方微共线性图显示的块 -->
+          <div class="micro-block-table-title">{{ t('synteny_micro_block_table') }}</div>
+          <el-table
+            :data="microBlockRows"
+            size="small"
+            max-height="200"
+            style="width: 100%"
+            highlight-current-row
+            row-key="blockId"
+            :current-row-key="selectedMicroBlockId"
+            @current-change="onMicroBlockRowChange"
+          >
+            <el-table-column prop="blockId" :label="t('synteny_block_id')" min-width="140" />
+            <el-table-column prop="sourceRegion" :label="t('synteny_reference_interval')" min-width="190" />
+            <el-table-column prop="targetRegion" :label="t('synteny_query_interval')" min-width="190" />
+            <el-table-column prop="pairCount" :label="t('synteny_gene_pair_count')" width="120" />
+          </el-table>
+
+          <!-- 第二级：当前 block 内的共线基因对 -->
           <el-collapse class="micro-table">
             <el-collapse-item :title="t('synteny_micro_pair_table')" name="pairs">
-              <el-table :data="microPairRows" size="small" max-height="280" style="width: 100%">
+              <!-- 分页 + 行点击高亮：分页替代固定高度滚动，点击行高亮图中对应共线连线 -->
+              <el-table
+                :data="pagedMicroPairRows"
+                size="small"
+                style="width: 100%"
+                :row-class-name="microPairRowClass"
+                @row-click="onMicroPairRowClick"
+              >
                 <el-table-column prop="sourceGene" :label="t('ref') + ' ' + t('gene_id')" min-width="180" />
                 <el-table-column prop="sourcePosition" :label="t('ref') + ' ' + t('genome_position')" min-width="190" />
                 <el-table-column prop="targetGene" :label="t('query') + ' ' + t('gene_id')" min-width="180" />
                 <el-table-column prop="targetPosition" :label="t('query') + ' ' + t('genome_position')" min-width="190" />
                 <el-table-column prop="blockId" :label="t('synteny_block_count')" width="110" />
               </el-table>
+              <div
+                v-if="microPairRows.length > microPairPageSize"
+                class="micro-table-pager"
+              >
+                <el-pagination
+                  v-model:current-page="microPairPage"
+                  :page-size="microPairPageSize"
+                  :total="microPairRows.length"
+                  layout="total, prev, pager, next"
+                  size="small"
+                  background
+                />
+              </div>
             </el-collapse-item>
           </el-collapse>
         </div>
@@ -643,33 +689,6 @@ function buildMicroLayout(data: MicrosyntenyResult | null): MicroLayout | null {
     srcAll.find((g) => g.query || queries.has(g.id)) ??
     tgtAll.find((g) => g.query || queries.has(g.id)) ??
     null
-  const blockId = queryGene?.block_id || srcAll[0]?.block_id || tgtAll[0]?.block_id
-  const srcBlock = srcAll
-    .filter((g) => !blockId || g.block_id === blockId)
-    .sort((a, b) => a.order - b.order)
-  const tgtBlock = tgtAll
-    .filter((g) => !blockId || g.block_id === blockId)
-    .sort((a, b) => a.order - b.order)
-  const queryInSource = !!queryGene && srcBlock.some((g) => g.id === queryGene.id)
-  const anchor = queryInSource ? srcBlock : tgtBlock
-  const anchorIndex = queryGene ? anchor.findIndex((g) => g.id === queryGene.id) : -1
-
-  let srcShown: SyntenyTrackGene[]
-  let tgtShown: SyntenyTrackGene[]
-  const flank = 25
-  if (anchorIndex >= 0) {
-    const start = Math.max(0, anchorIndex - flank)
-    const slice = anchor.slice(start, anchorIndex + flank + 1)
-    const minOrder = Math.min(...slice.map((g) => g.order))
-    const maxOrder = Math.max(...slice.map((g) => g.order))
-    srcShown = queryInSource ? slice : srcBlock.filter((g) => g.order >= minOrder && g.order <= maxOrder)
-    tgtShown = queryInSource ? tgtBlock.filter((g) => g.order >= minOrder && g.order <= maxOrder) : slice
-  } else {
-    srcShown = srcBlock.slice(0, flank * 2 + 1)
-    tgtShown = tgtBlock.slice(0, flank * 2 + 1)
-  }
-  if (!srcShown.length) srcShown = srcAll.slice(0, flank * 2 + 1)
-  if (!tgtShown.length) tgtShown = tgtAll.slice(0, flank * 2 + 1)
 
   const PLOT_LEFT = 132
   const PLOT_RIGHT = 1168
@@ -677,14 +696,15 @@ function buildMicroLayout(data: MicrosyntenyResult | null): MicroLayout | null {
   const SRC_Y = 92
   const TGT_Y = 262
   const plotWidth = PLOT_RIGHT - PLOT_LEFT
+  const flank = 25
   const geneSpan = (genes: SyntenyTrackGene[]) => {
     const starts = genes.map((g) => g.start).filter(Number.isFinite)
     const ends = genes.map((g) => g.end).filter(Number.isFinite)
     if (!starts.length || !ends.length) return { min: 0, max: 1 }
     return { min: Math.min(...starts), max: Math.max(...ends) }
   }
-  const srcRange = geneSpan(srcShown)
-  const tgtRange = geneSpan(tgtShown)
+  /** 坐标 → 基因盒：每个 block 用自己的坐标范围铺满绘图区，
+   * 多 block 堆叠展示时各轨道独立、互不挤压。 */
   const toBox = (
     g: SyntenyTrackGene,
     role: 'source' | 'target',
@@ -703,42 +723,123 @@ function buildMicroLayout(data: MicrosyntenyResult | null): MicroLayout | null {
       query: g.query || queries.has(g.id),
     }
   }
-  const source = srcShown.map((g) => toBox(g, 'source', srcRange, SRC_Y))
-  const target = tgtShown.map((g) => toBox(g, 'target', tgtRange, TGT_Y))
-  const tgtByOrder = new Map(target.map((b) => [`${b.gene.block_id}#${b.gene.order}`, b]))
+
+  // 按 block_id 分组：同一查询基因可能落在多个共线块中，需要逐块保留轨道。
+  // 此前只取查询基因首次归属的 block，导致微共线性图只显示第一个块。
+  const groupByBlock = (genes: SyntenyTrackGene[]): Map<string, SyntenyTrackGene[]> => {
+    const map = new Map<string, SyntenyTrackGene[]>()
+    for (const gene of genes) {
+      const blockId = gene.block_id || ''
+      const list = map.get(blockId) ?? []
+      list.push(gene)
+      map.set(blockId, list)
+    }
+    for (const list of map.values()) list.sort((a, b) => a.order - b.order)
+    return map
+  }
+  const srcGroups = groupByBlock(srcAll)
+  const tgtGroups = groupByBlock(tgtAll)
+
+  // block 顺序：保持后端轨道中的出现顺序（后端按块发射轨道）
+  const blockOrder: string[] = []
+  const seenBlock = new Set<string>()
+  for (const gene of [...srcAll, ...tgtAll]) {
+    const blockId = gene.block_id || ''
+    if (!seenBlock.has(blockId)) {
+      seenBlock.add(blockId)
+      blockOrder.push(blockId)
+    }
+  }
+
+  const source: MicroGeneBox[] = []
+  const target: MicroGeneBox[] = []
   const links: MicroPairLink[] = []
-  // 记录配对顺序，用于判断相邻共线基因在目标基因组上的坐标方向是否反转（倒位/重排）
-  const pairTrace: { link: MicroPairLink; sourceStart: number; targetStart: number }[] = []
-  for (const s of source) {
-    const key = `${s.gene.block_id}#${s.gene.order}`
-    const t = tgtByOrder.get(key)
-    if (!t) continue
-    const sx = s.x + s.width / 2
-    const tx = t.x + t.width / 2
-    const y1 = SRC_Y + GENE_HEIGHT
-    const link: MicroPairLink = {
-      id: `${key}-${s.gene.id}-${t.gene.id}`,
-      source: s,
-      target: t,
-      path: `M ${sx} ${y1} C ${sx} 170, ${tx} 205, ${tx} ${TGT_Y}`,
-      query: s.query || t.query,
-      inverted: false,
+  let primarySrcShown: SyntenyTrackGene[] = []
+  let primaryTgtShown: SyntenyTrackGene[] = []
+
+  for (const blockId of blockOrder) {
+    const srcBlock = srcGroups.get(blockId) ?? []
+    const tgtBlock = tgtGroups.get(blockId) ?? []
+    // 查询基因在该块中的 order：两侧按相同 order 区间截取，保证共线对能对齐
+    const queryInBlock =
+      srcBlock.find((g) => g.id === queryGene?.id) ??
+      tgtBlock.find((g) => g.id === queryGene?.id) ??
+      null
+    let srcShown: SyntenyTrackGene[]
+    let tgtShown: SyntenyTrackGene[]
+    if (queryInBlock) {
+      const minOrder = queryInBlock.order - flank
+      const maxOrder = queryInBlock.order + flank
+      srcShown = srcBlock.filter((g) => g.order >= minOrder && g.order <= maxOrder)
+      tgtShown = tgtBlock.filter((g) => g.order >= minOrder && g.order <= maxOrder)
+    } else {
+      srcShown = srcBlock.slice(0, flank * 2 + 1)
+      tgtShown = tgtBlock.slice(0, flank * 2 + 1)
     }
-    links.push(link)
-    pairTrace.push({ link, sourceStart: s.gene.start, targetStart: t.gene.start })
-  }
-  // 倒位判定：相邻两对共线基因，源基因组坐标同向变化而目标基因组坐标反向变化，
-  // 说明这一小段在目标基因组中发生了倒位/重排；把相邻两条连线一起标成倒位色。
-  for (let i = 1; i < pairTrace.length; i++) {
-    const prev = pairTrace[i - 1]
-    const cur = pairTrace[i]
-    const sourceDir = Math.sign(cur.sourceStart - prev.sourceStart)
-    const targetDir = Math.sign(cur.targetStart - prev.targetStart)
-    if (sourceDir !== 0 && targetDir !== 0 && sourceDir !== targetDir) {
-      prev.link.inverted = true
-      cur.link.inverted = true
+    if (!srcShown.length && !tgtShown.length) continue
+
+    const srcRange = geneSpan(srcShown)
+    const tgtRange = geneSpan(tgtShown)
+    const srcBoxes = srcShown.map((g) => toBox(g, 'source', srcRange, SRC_Y))
+    const tgtBoxes = tgtShown.map((g) => toBox(g, 'target', tgtRange, TGT_Y))
+    // 嵌套基因：小基因上移一个基因高度（大基因在下），按同一轨道、同一 block 判定
+    const markNested = (boxes: MicroGeneBox[], baseY: number) => {
+      for (const box of boxes) {
+        const isNested = boxes.some(
+          (other) =>
+            other !== box &&
+            other.x <= box.x &&
+            other.x + other.width >= box.x + box.width,
+        )
+        if (isNested) box.y = baseY - GENE_HEIGHT - 4
+      }
+    }
+    markNested(srcBoxes, SRC_Y)
+    markNested(tgtBoxes, TGT_Y)
+    source.push(...srcBoxes)
+    target.push(...tgtBoxes)
+
+    // 块内共线配对：block_id#order 相同即为共线基因对
+    const tgtByOrder = new Map(tgtBoxes.map((b) => [`${b.gene.block_id}#${b.gene.order}`, b]))
+    const pairTrace: { link: MicroPairLink; sourceStart: number; targetStart: number }[] = []
+    for (const s of srcBoxes) {
+      const key = `${s.gene.block_id}#${s.gene.order}`
+      const t = tgtByOrder.get(key)
+      if (!t) continue
+      const sx = s.x + s.width / 2
+      const tx = t.x + t.width / 2
+      const y1 = s.y + GENE_HEIGHT
+      const link: MicroPairLink = {
+        id: `${key}-${s.gene.id}-${t.gene.id}`,
+        source: s,
+        target: t,
+        path: `M ${sx} ${y1} C ${sx} 170, ${tx} 205, ${tx} ${t.y}`,
+        query: s.query || t.query,
+        inverted: false,
+      }
+      links.push(link)
+      pairTrace.push({ link, sourceStart: s.gene.start, targetStart: t.gene.start })
+    }
+    // 倒位判定：块内相邻共线对，源坐标同向而目标坐标反向，判定为倒位/重排
+    for (let i = 1; i < pairTrace.length; i++) {
+      const prev = pairTrace[i - 1]
+      const cur = pairTrace[i]
+      const sourceDir = Math.sign(cur.sourceStart - prev.sourceStart)
+      const targetDir = Math.sign(cur.targetStart - prev.targetStart)
+      if (sourceDir !== 0 && targetDir !== 0 && sourceDir !== targetDir) {
+        prev.link.inverted = true
+        cur.link.inverted = true
+      }
+    }
+    // 主块（查询基因首次出现的块）用于图头 label 与坐标刻度
+    if (!primarySrcShown.length && !primaryTgtShown.length) {
+      primarySrcShown = srcShown
+      primaryTgtShown = tgtShown
     }
   }
+
+  if (!primarySrcShown.length) primarySrcShown = srcAll.slice(0, flank * 2 + 1)
+  if (!primaryTgtShown.length) primaryTgtShown = tgtAll.slice(0, flank * 2 + 1)
 
   const ticks = (range: { min: number; max: number }): MicroAxisTick[] =>
     Array.from({ length: 5 }, (_, i) => {
@@ -748,8 +849,10 @@ function buildMicroLayout(data: MicrosyntenyResult | null): MicroLayout | null {
         label: formatAxisBp(value),
       }
     })
-  const srcChr = srcShown[0]?.chr || ''
-  const tgtChr = tgtShown[0]?.chr || ''
+  const srcChr = primarySrcShown[0]?.chr || ''
+  const tgtChr = primaryTgtShown[0]?.chr || ''
+  const srcRange = geneSpan(primarySrcShown)
+  const tgtRange = geneSpan(primaryTgtShown)
   return {
     source,
     target,
@@ -762,9 +865,9 @@ function buildMicroLayout(data: MicrosyntenyResult | null): MicroLayout | null {
   }
 }
 
-/** 基因对表格：微共线性图的无障碍替代视图 */
+/** 基因对表格（第二级）：只展示当前选中 block 内的共线基因对 */
 const microPairRows = computed(() =>
-  (microLayout.value?.links ?? []).map((l) => ({
+  (microChartLayout.value?.links ?? []).map((l) => ({
     key: l.id,
     sourceGene: l.source.gene.id,
     sourcePosition: `${l.source.gene.chr}:${l.source.gene.start}-${l.source.gene.end}`,
@@ -773,6 +876,170 @@ const microPairRows = computed(() =>
     blockId: l.source.gene.block_id,
     query: l.query ? t('synteny_query_gene') : '',
   })),
+)
+
+/** 基因对表格分页：每页 10 对（与 MicroSyntenyChart 的单 block 表格一致） */
+const microPairPageSize = 10
+const microPairPage = ref(1)
+
+const pagedMicroPairRows = computed(() => {
+  const start = (microPairPage.value - 1) * microPairPageSize
+  return microPairRows.value.slice(start, start + microPairPageSize)
+})
+
+/** 当前在表格中选中的共线对：与图中连线高亮联动（单选切换，重复点击保持选中） */
+const highlightedMicroPairKey = ref<string | null>(null)
+
+/** 行样式：查询基因所在行标红；当前选中的基因对整行加粗 */
+function microPairRowClass({ row }: { row: { key: string; query: string } }): string {
+  const classes: string[] = []
+  if (row.query) classes.push('query-row')
+  if (row.key === highlightedMicroPairKey.value) classes.push('row-highlighted')
+  return classes.join(' ')
+}
+
+/** 点击表格行：切换图中对应共线连线的高亮 */
+function onMicroPairRowClick(row: { key: string }): void {
+  if (!row.key) return
+  highlightedMicroPairKey.value = row.key
+}
+
+/** 微共线性图绘图区（与 buildMicroLayout 内的 PLOT_LEFT/PLOT_RIGHT 保持一致） */
+const MICRO_PLOT_LEFT = 132
+const MICRO_PLOT_WIDTH = 1036
+
+interface MicroBlockGroup {
+  blockId: string
+  source: MicroGeneBox[]
+  target: MicroGeneBox[]
+  links: MicroPairLink[]
+}
+
+/** 按 block_id 聚合 gene 盒与共线连线；顺序沿用 layout.source 中后端发射 block 的顺序 */
+const microBlockGroups = computed<MicroBlockGroup[]>(() => {
+  const layout = microLayout.value
+  if (!layout) return []
+  const groups = new Map<string, MicroBlockGroup>()
+  const ensure = (id: string): MicroBlockGroup => {
+    let group = groups.get(id)
+    if (!group) {
+      group = { blockId: id, source: [], target: [], links: [] }
+      groups.set(id, group)
+    }
+    return group
+  }
+  for (const box of layout.source) ensure(box.gene.block_id || '').source.push(box)
+  for (const box of layout.target) ensure(box.gene.block_id || '').target.push(box)
+  for (const link of layout.links) {
+    ensure(link.source.gene.block_id || '').links.push(link)
+  }
+  const order = [
+    ...new Set([
+      ...layout.source.map((b) => b.gene.block_id || ''),
+      ...layout.target.map((b) => b.gene.block_id || ''),
+      ...layout.links.map((l) => l.source.gene.block_id || ''),
+    ]),
+  ]
+  return order.map(
+    (id) => groups.get(id) ?? { blockId: id, source: [], target: [], links: [] },
+  )
+})
+
+/** 基因盒集合的染色体区间（用于区块表格展示） */
+function microBoxesSpan(boxes: MicroGeneBox[]): { chr: string; min: number; max: number } {
+  const genes = boxes.map((box) => box.gene)
+  const starts = genes.map((g) => g.start).filter(Number.isFinite)
+  const ends = genes.map((g) => g.end).filter(Number.isFinite)
+  const chr = genes[0]?.chr || ''
+  if (!starts.length || !ends.length) return { chr, min: 0, max: 1 }
+  return { chr, min: Math.min(...starts), max: Math.max(...ends) }
+}
+
+function microSpanLabel(span: { chr: string; min: number; max: number }): string {
+  return `${span.chr}:${formatAxisBp(span.min)}-${formatAxisBp(span.max)}`
+}
+
+function microSpanTicks(span: { min: number; max: number }): MicroAxisTick[] {
+  return Array.from({ length: 5 }, (_, i) => {
+    const value = span.min + ((span.max - span.min) * i) / 4
+    return {
+      x: MICRO_PLOT_LEFT + (MICRO_PLOT_WIDTH * i) / 4,
+      label: formatAxisBp(value),
+    }
+  })
+}
+
+/** 区块列表（第一级）：点击表格行切换微共线性图当前显示的块 */
+const microBlockRows = computed(() =>
+  microBlockGroups.value
+    .filter((group) => group.source.length || group.target.length)
+    .map((group) => ({
+      blockId: group.blockId,
+      sourceRegion: microSpanLabel(microBoxesSpan(group.source)),
+      targetRegion: microSpanLabel(microBoxesSpan(group.target)),
+      pairCount: group.links.length,
+    })),
+)
+
+const selectedMicroBlockId = ref('')
+
+/** 数据加载/切换基因后默认选中第一个块；选中块不再存在时回退到首块 */
+watch(
+  microBlockRows,
+  (rows) => {
+    if (!rows.length) {
+      selectedMicroBlockId.value = ''
+      return
+    }
+    if (!rows.some((row) => row.blockId === selectedMicroBlockId.value)) {
+      selectedMicroBlockId.value = rows[0].blockId
+    }
+  },
+  { immediate: true },
+)
+
+function onMicroBlockRowChange(row: { blockId: string } | null): void {
+  if (row) selectedMicroBlockId.value = row.blockId
+}
+
+/** 当前选中块的微共线性 layout：各块基因盒已按本块坐标范围归一化，
+ * 这里只按 block_id 过滤并重算该块的区间标签与刻度，图一次只画一个块 */
+const microActiveLayout = computed<MicroLayout | null>(() => {
+  const layout = microLayout.value
+  if (!layout) return null
+  const group = microBlockGroups.value.find(
+    (g) => g.blockId === selectedMicroBlockId.value,
+  )
+  if (!group) return layout
+  const sourceSpan = microBoxesSpan(group.source)
+  const targetSpan = microBoxesSpan(group.target)
+  return {
+    source: group.source,
+    target: group.target,
+    links: group.links,
+    sourceLabel: microSpanLabel(sourceSpan),
+    targetLabel: microSpanLabel(targetSpan),
+    sourceTicks: microSpanTicks(sourceSpan),
+    targetTicks: microSpanTicks(targetSpan),
+    windowLabel: `${group.source.length} ↔ ${group.target.length}`,
+  }
+})
+
+/** 图实际使用的 layout：有选中块时用该块，否则回退到全部块的 layout */
+const microChartLayout = computed<MicroLayout | null>(
+  () => microActiveLayout.value ?? microLayout.value,
+)
+
+/** 切换 block / 重新检索后：回到第一页，并默认高亮查询基因所在的共线对（无则第一对）。
+ * 放在 microChartLayout 之后：microPairRows 依赖它，immediate 时先于它求值会触发 TDZ。 */
+watch(
+  microPairRows,
+  (rows) => {
+    microPairPage.value = 1
+    const first = rows.find((row) => row.query) ?? rows[0]
+    highlightedMicroPairKey.value = first ? first.key : null
+  },
+  { immediate: true },
 )
 
 /** 基因检索：把 microsynteny 的两条轨道按 block_id 聚合为“块 + 基因”表格行 */
@@ -1044,6 +1311,10 @@ function findRibbonBlockForRow(row: SyntenyBlockRow): RibbonBlock | null {
 
 /** 表格行点击：选中对应色带并压暗其余块；再次点击同一行取消选中 */
 function onBlockRowClick(row: SyntenyBlockRow): void {
+  // 第一级切换：点击块表格行时同步切换微共线性图显示的块
+  if (microBlockRows.value.some((b) => b.blockId === row.blockId)) {
+    selectedMicroBlockId.value = row.blockId
+  }
   const hit = findRibbonBlockForRow(row)
   if (!hit) {
     selectedBlock.value = null
@@ -1802,6 +2073,26 @@ const handleSubmit = async () => {
   fill: #868e96;
 }
 
+/* 多 block：图头标签与图内标签色块，上下两块用蓝色/绿色区分 */
+.micro-block-table-title {
+  margin: 10px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #495057;
+}
+
+.micro-block-label {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  border: 1px solid #dee2e6;
+  background: #f8f9fa;
+  color: #495057;
+  font-weight: 600;
+  font-size: 12px;
+}
+
 .micro-gene {
   cursor: default;
 }
@@ -1846,6 +2137,17 @@ const handleSubmit = async () => {
 .micro-link:focus-visible .micro-link-line {
   stroke-width: 2;
   stroke-opacity: 1;
+}
+
+/* 表格行点击选中后，对应共线连线加粗变红（高亮类加在 g.micro-link 上）；
+   查询/倒位连线的规则同为 0,3,0 优先级，这里放在其后覆盖 */
+.micro-link.micro-link-highlight .micro-link-line,
+.micro-link.query.micro-link-highlight .micro-link-line,
+.micro-link.inverted.micro-link-highlight .micro-link-line {
+  stroke: #c92a2a;
+  stroke-width: 3;
+  stroke-opacity: 1;
+  stroke-dasharray: none;
 }
 
 .gene-label {
@@ -1897,6 +2199,23 @@ const handleSubmit = async () => {
 }
 
 .micro-table {
+  margin-top: 8px;
+}
+
+/* 基因对表格：查询基因行标红、当前选中行加粗（与图中连线高亮联动） */
+:deep(.el-table .query-row),
+:deep(.el-table .query-row td.el-table__cell) {
+  color: #c92a2a;
+}
+
+:deep(.el-table .row-highlighted),
+:deep(.el-table .row-highlighted td.el-table__cell) {
+  font-weight: 800;
+}
+
+.micro-table-pager {
+  display: flex;
+  justify-content: flex-end;
   margin-top: 8px;
 }
 

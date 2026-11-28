@@ -12,17 +12,30 @@
  * 数据口径遵循 v1 契约：服务器 backend/docs/api/endpoints.md 与前端
  * docs/COMPARATIVE_ANALYSIS_API_HANDOFF.md（2026-11-21 按 v1 重写）。
  */
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { CopyDocument } from '@element-plus/icons-vue'
 import OrthogroupAnalysis from '@/components/data-display/OrthogroupAnalysis.vue'
+import OrthofinderStatistics from '@/components/data-display/OrthofinderStatistics.vue'
+import { getOrthologMeta } from '@/api/index'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 
 const ogCode = computed(() => (route.params.og_code as string) || '')
+
+// 统计面板的物种下拉需要物种名列表
+const speciesNames = ref<string[]>([])
+onMounted(async () => {
+  try {
+    const meta = await getOrthologMeta()
+    speciesNames.value = meta.map((m) => m.name)
+  } catch {
+    speciesNames.value = []
+  }
+})
 
 /**
  * 从浏览页带过来的「只看所选基因组」筛选（route.query.species 逗号分隔）。
@@ -69,13 +82,21 @@ function copyOgCode(): void {
       />
       <el-empty v-else :description="t('no_data')" />
     </el-card>
+
+    <!-- 比较基因组学统计（原浏览页折叠面板，迁至详情页；左侧纵向导航） -->
+    <el-card class="og-card og-card--stats" shadow="never">
+      <template #header>
+        <span class="og-stats__title">{{ t('stats_title') }}</span>
+      </template>
+      <OrthofinderStatistics :species-list="speciesNames" />
+    </el-card>
   </div>
 </template>
 
 <style scoped>
 .og-detail {
-  max-width: 1280px;
-  margin: 0 auto;
+  max-width: none;
+  width: 100%;
   padding-bottom: 2rem;
 }
 .og-detail__nav {
@@ -92,5 +113,12 @@ function copyOgCode(): void {
 .og-card {
   border: 1px solid #e9ecef;
   border-radius: 12px;
+}
+.og-card--stats {
+  margin-top: 16px;
+}
+.og-stats__title {
+  font-weight: 600;
+  color: #2c3e50;
 }
 </style>

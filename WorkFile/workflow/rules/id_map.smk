@@ -166,9 +166,15 @@ if ID_MAP_ENABLED:
         return sorted(gids)
 
     def _pairs_for_chain():
-        """Pairs to run chain generation on (config-gated)."""
+        """Pairs to run chain generation on (config-gated).
+
+        Self-pairs (source == target) are excluded: liftOver chains are only
+        meaningful between distinct genomes. Within-genome synteny is produced
+        by the synteny module instead.
+        """
         selected = idmap_cfg.get("pairs", "test")  # 'test' | 'all' | explicit list
-        all_pairs = _read_pairs_tsv()
+        all_pairs = [p for p in _read_pairs_tsv()
+                     if p["source_id"] != p["target_id"]]
         if selected == "all":
             return all_pairs
         if selected == "test":

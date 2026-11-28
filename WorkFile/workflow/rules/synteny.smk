@@ -144,8 +144,25 @@ if SYNTENY_ENABLED:
     for _p in _synteny_targets():
         _synteny_json_targets.append(os.path.join(_pair_dir(_p), "synteny.json"))
 
+    # Self-pairs: compare each genome against itself so within-genome
+    # (duplication / microsynteny) lookups have a precomputed jcvi result.
+    # These reuse the same run_synteny rule with source_id == target_id, so the
+    # output is <genome>_to_<genome>/synteny.json.
+    _self_genomes = sorted(
+        {gid for p in _read_pairs() for gid in (p["source_id"], p["target_id"])}
+    )
+    for _gid in _self_genomes:
+        _synteny_json_targets.append(
+            os.path.join(_pair_dir({"source_id": _gid, "target_id": _gid}),
+                         "synteny.json")
+        )
+
+    # Drop duplicates while preserving order (a genome can appear in many pairs).
+    _synteny_json_targets = list(dict.fromkeys(_synteny_json_targets))
+
     if _synteny_json_targets:
         rule all_synteny:
-            """Compute every configured synteny pair (jcvi MCscan -> JSON)."""
+            """Compute every configured synteny pair (jcvi MCscan -> JSON),
+            including each genome compared against itself."""
             input:
                 _synteny_json_targets

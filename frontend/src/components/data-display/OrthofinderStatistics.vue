@@ -1,19 +1,58 @@
 <template>
   <div class="ofs">
-    <el-tabs v-model="activeTab" class="ofs-tabs" @tab-change="onTabChange">
+    <el-tabs v-model="activeTab" tab-position="left" class="ofs-tabs" @tab-change="onTabChange">
       <!-- ==================== 总体统计 ==================== -->
       <el-tab-pane :label="t('stats_tab_overall')" name="overall">
         <div v-loading="overallLoading">
           <el-alert v-if="overallError" type="warning" :title="overallError" show-icon :closable="false" class="ofs-alert" />
-          <el-descriptions v-else-if="overallKv.length" :column="2" border size="small">
+          <!-- 信息展示表：全局统计（4 列 = 标签/值 ×2） -->
+          <el-descriptions v-else-if="overallInfo.length" :column="4" border size="small" class="ofs-info">
             <el-descriptions-item
-              v-for="item in overallKv"
+              v-for="item in overallInfo"
               :key="item.key"
-              :label="item.key"
+              :label="item.label"
             >{{ item.value }}</el-descriptions-item>
           </el-descriptions>
           <el-empty v-else-if="!overallLoading && !overallError" :description="t('no_data')" />
         </div>
+
+        <!-- OG 数目组成（堆叠柱状图）：各基因组的基因在/不在 orthogroup 中 -->
+        <h4 class="ofs-subhead">{{ t('stats_composition_title') }}</h4>
+        <div v-show="perSpeciesSpecies.length" ref="compositionRef" class="ofs-chart" />
+        <el-alert
+          class="ofs-alert"
+          type="info"
+          :closable="false"
+          :title="t('stats_composition_hint')"
+        />
+
+        <!-- 每个基因组的基因数目（同时作为图表的数据表视图） -->
+        <h4 class="ofs-subhead">{{ t('stats_genome_genes_title') }}</h4>
+        <div class="ofs-toolbar">
+          <el-input
+            v-model="genomeGeneFilter"
+            size="small"
+            class="ofs-toolbar__input ofs-toolbar__input--wide"
+            :placeholder="t('stats_genome_genes_filter')"
+            clearable
+          />
+          <span class="ofs-toolbar--meta">{{ t('total') }} {{ genomeGeneRows.length }} {{ t('records') }}</span>
+        </div>
+        <el-table
+          v-if="genomeGeneRows.length"
+          :data="filteredGenomeGeneRows"
+          stripe
+          border
+          size="small"
+          max-height="380"
+        >
+          <el-table-column :label="t('ortholog_species')" prop="species" min-width="220" />
+          <el-table-column :label="t('stats_col_genes')" prop="genes" width="130" align="right" />
+          <el-table-column :label="t('stats_col_genes_in_og')" prop="inOg" width="150" align="right" />
+          <el-table-column :label="t('stats_col_unassigned')" prop="unassigned" width="130" align="right" />
+          <el-table-column :label="t('stats_col_pct_in_og')" prop="pct" width="130" align="right" />
+        </el-table>
+
         <el-alert
           class="ofs-alert ofs-alert--top"
           type="info"
@@ -231,6 +270,7 @@ import {
   type StatisticsDuplicationScope,
   type StatisticsOrthologKind,
 } from '@/api/index'
+import { useGenomeStore } from '@/stores/modules/genome'
 
 const props = defineProps<{
   /** 可选物种名列表（来自 orthofinder/meta） */
@@ -240,28 +280,153 @@ const props = defineProps<{
 const { t } = useI18n()
 const activeTab = ref('overall')
 
+// 物种数统一取 genomeStore（与 HomeView 统计同源），不再直接用文件里的 258
+const genomeStore = useGenomeStore()
+const storeSpeciesCount = computed(() => genomeStore.speciesData.length)
+
 // ==================== 总体 ====================
 const overallLoading = ref(false)
 const overallLoaded = ref(false)
 const overallError = ref('')
-const overallKv = ref<Array<{ key: string; value: string }>>([])
+const overallKv = ref<Record<string, string>>({})
+const compositionRef = ref<HTMLElement | null>(null)
+const genomeGeneFilter = ref('')
+let compositionChart: ReturnType<typeof echarts.init> | null = null
+
+/** 信息展示表（image3）：按固定顺序翻译关键统计项 */
+const OVERALL_ROWS: Array<[string, string]> = [
+  ['Number of species', 'stats_info_species'],
+  ['Number of genes', 'stats_info_genes'],
+  ['Number of genes in orthogroups', 'stats_info_genes_in_og'],
+  ['Number of unassigned genes', 'stats_info_unassigned'],
+  ['Percentage of genes in orthogroups', 'stats_info_pct_in_og'],
+  ['Percentage of unassigned genes', 'stats_info_pct_unassigned'],
+  ['Number of orthogroups', 'stats_info_og_count'],
+  ['Number of species-specific orthogroups', 'stats_info_species_specific_og'],
+  ['Number of genes in species-specific orthogroups', 'stats_info_species_specific_genes'],
+  ['Percentage of genes in species-specific orthogroups', 'stats_info_pct_species_specific'],
+  ['Mean orthogroup size', 'stats_info_mean_size'],
+  ['Median orthogroup size', 'stats_info_median_size'],
+  ['G50 (all genes)', 'stats_info_g50'],
+  ['O50 (all genes)', 'stats_info_o50'],
+  ['Number of orthogroups with all species present', 'stats_info_all_species_og'],
+  ['Number of single-copy orthogroups', 'stats_info_single_copy_og'],
+]
+
+const overallInfo = computed(() => {
+  const kv = overallKv.value
+  if (!Object.keys(kv).length) return []
+  return OVERALL_ROWS.filter(([key]) => kv[key] != null).map(([key, labelKey]) => ({
+    key,
+    label: t(labelKey),
+    value: key === 'Number of species' && storeSpeciesCount.value
+      ? String(storeSpeciesCount.value)
+      : kv[key],
+  }))
+})
+
+/** 每个基因组的基因数目（来自 Statistics_PerSpecies，行加总等于全局） */
+const genomeGeneRows = computed(() => {
+  const idx = (metric: string) =>
+    perSpeciesMetrics.value.findIndex((m) => m.metric === metric)
+  const iGenes = idx('Number of genes')
+  const iInOg = idx('Number of genes in orthogroups')
+  const iUnassigned = idx('Number of unassigned genes')
+  const iPct = idx('Percentage of genes in orthogroups')
+  if (iGenes < 0) return []
+  return perSpeciesSpecies.value.map((species, i) => ({
+    species,
+    genes: perSpeciesMetrics.value[iGenes]?.values[i] ?? '',
+    inOg: iInOg >= 0 ? perSpeciesMetrics.value[iInOg]?.values[i] ?? '' : '',
+    unassigned: iUnassigned >= 0 ? perSpeciesMetrics.value[iUnassigned]?.values[i] ?? '' : '',
+    pct: iPct >= 0 ? `${perSpeciesMetrics.value[iPct]?.values[i] ?? ''}%` : '',
+  }))
+})
+
+const filteredGenomeGeneRows = computed(() => {
+  const kw = genomeGeneFilter.value.trim().toLowerCase()
+  if (!kw) return genomeGeneRows.value
+  return genomeGeneRows.value.filter((r) => r.species.toLowerCase().includes(kw))
+})
+
+function metricValues(metric: string): number[] {
+  const m = perSpeciesMetrics.value.find((row) => row.metric === metric)
+  return (m?.values ?? []).map(toNumber)
+}
+
+/** 堆叠柱状图：各基因组基因在 / 不在 orthogroup 中的数量构成 */
+function renderComposition(): void {
+  if (!compositionRef.value || !perSpeciesSpecies.value.length) return
+  if (!compositionChart) compositionChart = echarts.init(compositionRef.value)
+  const inOg = metricValues('Number of genes in orthogroups')
+  const unassigned = metricValues('Number of unassigned genes')
+  const species = perSpeciesSpecies.value
+  compositionChart.setOption({
+    grid: { left: 8, right: 16, top: 40, bottom: 64, containLabel: true },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      formatter: (params: Array<{ seriesName: string; value: number; dataIndex: number; marker: string }>) => {
+        const total = params.reduce((sum, p) => sum + (Number(p.value) || 0), 0)
+        const name = species[params[0]?.dataIndex ?? 0] ?? ''
+        const lines = params.map((p) => `${p.marker}${p.seriesName}: ${Number(p.value).toLocaleString()}`)
+        return [`<b>${name}</b>`, ...lines, `${t('stats_col_genes')}: ${total.toLocaleString()}`].join('<br/>')
+      },
+    },
+    legend: { top: 0, data: [t('stats_series_in_og'), t('stats_series_unassigned')] },
+    dataZoom: [
+      { type: 'inside', start: 0, end: Math.min(100, (40 / Math.max(1, species.length)) * 100) },
+      { type: 'slider', height: 18, bottom: 8 },
+    ],
+    xAxis: {
+      type: 'category',
+      data: species,
+      axisLabel: { rotate: 45, fontSize: 10, interval: 0 },
+      axisTick: { show: false },
+    },
+    yAxis: {
+      type: 'value',
+      axisLabel: { formatter: (v: number) => (v >= 1000 ? `${v / 1000}k` : String(v)) },
+      splitLine: { lineStyle: { color: '#eef1f4' } },
+    },
+    series: [
+      {
+        name: t('stats_series_in_og'),
+        type: 'bar',
+        stack: 'genes',
+        data: inOg,
+        itemStyle: { color: '#2a78d6', borderColor: '#ffffff', borderWidth: 1 },
+      },
+      {
+        name: t('stats_series_unassigned'),
+        type: 'bar',
+        stack: 'genes',
+        data: unassigned,
+        itemStyle: { color: '#eb6834', borderColor: '#ffffff', borderWidth: 1 },
+      },
+    ],
+  }, true)
+}
 
 async function loadOverall(): Promise<void> {
   if (overallLoaded.value) return
   overallLoading.value = true
   overallError.value = ''
   try {
-    const res = await getOrthofinderStatistics({ type: 'overall' })
+    // 信息表与每基因组表共用 per_species 数据，一起加载
+    const [res] = await Promise.all([
+      getOrthofinderStatistics({ type: 'overall' }),
+      loadPerSpecies(),
+      genomeStore.speciesData.length ? Promise.resolve() : genomeStore.fetchGenomes(),
+    ])
     if (res.error) {
       overallError.value = res.error
       return
     }
-    const kv = (res.kv ?? {}) as Record<string, unknown>
-    overallKv.value = Object.entries(kv).map(([key, value]) => ({
-      key,
-      value: value == null ? '' : String(value),
-    }))
+    overallKv.value = (res.kv ?? {}) as Record<string, string>
     overallLoaded.value = true
+    await nextTick()
+    renderComposition()
   } finally {
     overallLoading.value = false
   }
@@ -291,7 +456,7 @@ const perSpeciesTable = computed(() => {
 })
 
 async function loadPerSpecies(): Promise<void> {
-  if (perSpeciesLoaded.value) return
+  if (perSpeciesLoaded.value || perSpeciesLoading.value) return
   perSpeciesLoading.value = true
   perSpeciesError.value = ''
   try {
@@ -584,13 +749,18 @@ async function loadPair(): Promise<void> {
 }
 
 // ==================== 标签页按需加载 ====================
-function onTabChange(name: string | number): void {
-  if (name === 'overall') void loadOverall()
-  if (name === 'per_species') void loadPerSpecies()
+async function onTabChange(name: string | number): Promise<void> {
+  if (name === 'overall') await loadOverall()
+  if (name === 'per_species') await loadPerSpecies()
   if (name === 'overlaps') void loadOverlaps()
+  await nextTick()
+  // 面板首次挂载时图表容器才存在，切回来时补渲染
+  if (name === 'overall') renderComposition()
+  if (name === 'per_species') renderPerSpecies()
 }
 
 function handleResize(): void {
+  compositionChart?.resize()
   perSpeciesChart?.resize()
   matrixChart?.resize()
 }
@@ -602,8 +772,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
+  compositionChart?.dispose()
   perSpeciesChart?.dispose()
   matrixChart?.dispose()
+  compositionChart = null
   perSpeciesChart = null
   matrixChart = null
 })
@@ -615,6 +787,29 @@ onBeforeUnmount(() => {
 }
 .ofs-tabs {
   --el-color-primary: #3a6ea5;
+}
+/* 统计入口按钮固定在左侧纵向导航 */
+.ofs-tabs :deep(.el-tabs__header.is-left) {
+  min-width: 150px;
+  margin-right: 20px;
+}
+.ofs-tabs :deep(.el-tabs__item.is-left) {
+  justify-content: flex-start;
+  height: 42px;
+  font-size: 0.92rem;
+}
+.ofs-subhead {
+  margin: 1.25rem 0 0.75rem;
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: #2c3e50;
+}
+.ofs-info {
+  margin-bottom: 0.5rem;
+}
+.ofs-info :deep(.el-descriptions__label) {
+  color: #606266;
+  white-space: nowrap;
 }
 .ofs-alert {
   margin-bottom: 0.75rem;
@@ -638,6 +833,9 @@ onBeforeUnmount(() => {
 }
 .ofs-toolbar__input {
   width: 160px;
+}
+.ofs-toolbar__input--wide {
+  width: 260px;
 }
 .ofs-chart {
   width: 100%;
