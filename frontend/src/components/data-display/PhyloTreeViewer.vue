@@ -229,14 +229,9 @@ import {
   Sort, ArrowDown,
   ZoomIn, ZoomOut, FullScreen, Close, View
 } from '@element-plus/icons-vue'
-import type { PhylotreeNode, RenderOptions } from 'phylotree'
+import type { PhylotreeNode, RenderOptions, PhylotreeLink } from 'phylotree'
 
-// ==================== 类型 ====================
-interface D3StylerElement {
-  selectAll: (selector: string) => D3StylerElement
-  style: (k: string, v: string | number | null) => D3StylerElement
-  attr: (k: string, v: string | null) => D3StylerElement
-}
+// phylotree 的 NodeStyler/EdgeStyler 直接接收 d3 选择集（phylotree 类型声明已按 d3.Selection 形态给出）
 
 interface PhyloEdge {
   target: PhylotreeNode
@@ -454,9 +449,7 @@ async function renderTree(newickStr: string) {
     // 默认 800px 宽会导致分枝被压缩得很短，加大画布给分枝留足空间
     width: 1600,
     height: 700,
-    // @ts-expect-error v2.6.0 支持，但类型声明未更新
     'left-right-spacing': 'fit-to-size',
-    // @ts-expect-error v2.6.0 支持，但类型声明未更新
     'top-bottom-spacing': 'fit-to-size',
     'align-tips': isLeafAlign,
     'show-scale': !isUnrooted,
@@ -472,7 +465,7 @@ async function renderTree(newickStr: string) {
     selectable: false,
     collapsible: true,
     // 官方 demo 没有 node-styler / edge-styler，但我们需要 bootstrap 着色 + 搜索高亮
-    'node-styler': (element: D3StylerElement, node: PhylotreeNode & { tag?: boolean }) => {
+  'node-styler': (element: d3.Selection<SVGGElement, PhylotreeNode, null, undefined>, node: PhylotreeNode & { tag?: boolean }) => {
       if (tree.isLeafNode(node)) {
         const hasQuery = searchKeyword.value.trim().length > 0
         const tagged = node.tag === true
@@ -489,7 +482,7 @@ async function renderTree(newickStr: string) {
         circles.style('stroke-width', '0.5px')
       }
     },
-    'edge-styler': (element: D3StylerElement, edge: PhyloEdge) => {
+    'edge-styler': (element: d3.Selection<SVGPathElement, PhylotreeLink, null, undefined>, edge: PhyloEdge) => {
       const hasQuery = searchKeyword.value.trim().length > 0
       const tagged = edge.tag === true
       element.style('opacity', hasQuery && !tagged ? '0.15' : '1')

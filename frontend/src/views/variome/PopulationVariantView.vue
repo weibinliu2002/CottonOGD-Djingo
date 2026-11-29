@@ -186,7 +186,7 @@ onMounted(async () => {
   try {
     const res = await getVariantSets()
     sets.value = res.data ?? []
-    if (sets.value.length) setId.value = sets.value[0].id
+    if (sets.value.length) setId.value = sets.value[0]!.id
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -195,7 +195,7 @@ onMounted(async () => {
 })
 
 const fillExample = () => {
-  if (sets.value.length) setId.value = sets.value[0].id
+  if (sets.value.length) setId.value = sets.value[0]!.id
   chromosome.value = 'A01'
   start.value = 1
   end.value = 1000000

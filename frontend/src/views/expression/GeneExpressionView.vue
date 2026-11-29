@@ -127,7 +127,7 @@ const loadingGenomes = ref(false)
 const fetchGenomesWithTissue = async () => {
   try {
     loadingGenomes.value = true
-    const response = await httpInstance.get('/CottonOGD_api/api/v1/expression/genomes/')
+    const response = (await httpInstance.get('/CottonOGD_api/api/v1/expression/genomes/')) as unknown as string[] | { genomes?: string[] }
     // v1 返回 { genomes: [...] }；旧版为裸数组，两种都兼容
     const list = Array.isArray(response) ? response : (response?.genomes ?? [])
     if (list.length) genomesWithTissue.value = list
@@ -165,7 +165,7 @@ const fetchTissues = async (genomeId?: string) => {
     loadingTissues.value = true
     const params = genomeId ? { genome_id: genomeId } : {}
     console.log('params:', params)
-    const response = await httpInstance.get('/CottonOGD_api/api/v1/expression/tissues/', { params })
+    const response = (await httpInstance.get('/CottonOGD_api/api/v1/expression/tissues/', { params })) as unknown as string[] | { tissues?: string[] }
     // v1 返回 { tissues: [...] }；旧版为裸数组
     const list = Array.isArray(response) ? response : (response?.tissues ?? [])
     if (list.length) tissueOptions.value = list

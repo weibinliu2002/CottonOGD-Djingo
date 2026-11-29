@@ -259,16 +259,18 @@ const reset = () => {
   fileName.value = ''
 }
 
-const handleFileSelect = (file) => {
+const handleFileSelect = (file: { raw?: File }) => {
   const selectedFile = file.raw
   if (selectedFile) {
     const reader = new FileReader()
     reader.onload = (e) => {
       try {
-        geneSearchStore.searchInput = e.target.result.trim()
+        const result = (e.target as FileReader | null)?.result
+        if (typeof result !== 'string') throw new Error('unexpected file content')
+        geneSearchStore.searchInput = result.trim()
         fileName.value = selectedFile.name
       } catch (error) {
-        geneSearchStore.setError(`${t('file_read_failed')}: ${error.message}`)
+        geneSearchStore.setError(`${t('file_read_failed')}: ${(error as Error).message}`)
       }
     }
     reader.onerror = () => {

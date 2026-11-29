@@ -173,7 +173,7 @@ onMounted(async () => {
   try {
     const res = await getSyriPairs()
     pairs.value = res.data ?? []
-    if (pairs.value.length) pairId.value = pairs.value[0].id
+    if (pairs.value.length) pairId.value = pairs.value[0]!.id
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -182,7 +182,7 @@ onMounted(async () => {
 })
 
 const fillExample = () => {
-  if (pairs.value.length) pairId.value = pairs.value[0].id
+  if (pairs.value.length) pairId.value = pairs.value[0]!.id
   chromosome.value = 'Ghir_A01'
   start.value = 1
   end.value = 1000000

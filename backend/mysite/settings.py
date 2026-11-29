@@ -34,6 +34,12 @@ ORTHOFINDER_RESULTS_DIR = os.path.join(BASE_DIR, 'data', 'Orthofinder')
 ORTHOFINDER_INDEX_DIR = os.environ.get(
     'ORTHOFINDER_INDEX_DIR', os.path.join(BASE_DIR, 'data', 'Orthofinder_index'))
 
+# 注释字典索引根目录（server/annotation_index）：SQLite 只读字典，
+# current 符号链接指向当前版本（如 v1.0.0）。
+ANNOTATION_INDEX_DIR = os.environ.get(
+    'ANNOTATION_INDEX_DIR',
+    os.path.join(BASE_DIR, 'data', 'annotation_db', 'index'))
+
 # =============================================================================
 # 环境变量加载（django-environ）
 # 优先级：系统环境变量 > .env 文件

@@ -51,13 +51,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { Refresh, RefreshRight, Moon } from '@element-plus/icons-vue'
 // 获取本地 3Dmol.js 的 URL
 const local3DmolUrl = new URL('../../assets/js/3Dmol.js', import.meta.url).href
 
 interface PdbHitInfo {
   pdb_id: string
+  /** RCSB 原始 target 名（pdb_id_实体编号），用于映射实体编号 -> PDB 文件中的真实链字母 */
+  raw_target?: string
   chain?: string
   description?: string
   evalue?: number
@@ -68,9 +70,118 @@ interface PdbHitInfo {
   rank?: number
 }
 
+/** RCSB Data API polymer_entity 端点返回的容器标识（官方文档：data.rcsb.org REST API） */
+interface RcsbEntityChainInfo {
+  /** 作者链（auth_asym_id） */
+  auth_asym_ids?: string[]
+  /** 标签链（label_asym_id） */
+  label_asym_ids?: string[]
+}
+
+/** 实体编号 -> 真实链字母的映射结果（供 3Dmol 的 chain 选择使用） */
+interface RcsbEntityChain {
+  /** 映射得到的真实链字母（3Dmol chain 选择键） */
+  chain?: string
+  source?: 'auth_asym_ids' | 'label_asym_ids' | 'raw_chain'
+  entry_id?: string
+  entity_id?: string
+}
+
+const entityChainCache = new Map<string, RcsbEntityChain | null>()
+
+/**
+ * RCSB 原始 target 形如 "1CF7_4"：实体编号需映射为 PDB 文件中的真实链字母。
+ * 后端 searcher 返回的 chain 字段是 polymer ENTITY 编号（如 "4"），直接传给 3Dmol 的
+ * chain 选择无法命中任何原子，会导致显示全部链而不是该链。按 RCSB Data API 官方文档
+ * （polymer_entity 端点返回 rcsb_polymer_entity_container_identifiers 的
+ * auth_asym_ids / label_asym_ids）按 entry+entity 完成映射。
+ * 映射失败或未就绪时回退使用原始 chain 值（此时 3Dmol 可能不命中，回退显示全部链）。
+ */
+function entityChainKey(pdbId: string, rawTarget?: string): string {
+  return `${pdbId}|${rawTarget ?? ''}`
+}
+
+async function resolveEntityChain(pdbId: string, rawTarget?: string): Promise<RcsbEntityChain | null> {
+  const key = entityChainKey(pdbId, rawTarget)
+  const cached = entityChainCache.get(key)
+  if (cached) return cached
+
+  let chain: string | undefined
+  let source = 'raw_chain'
+  const entityId = (rawTarget ?? '').split('_').pop()?.trim() || ''
+  const entryId = entityId || pdbId
+  try {
+    const url = `https://data.rcsb.org/rest/v1/core/polymer_entity/${encodeURIComponent(entryId)}/${entityId}`
+    const resp = await fetch(url)
+    if (resp.ok) {
+      const body = (await resp.json()) as {
+        rcsb_polymer_entity_container_identifiers?: RcsbEntityChainInfo
+      } | null
+      const identifiers = body?.rcsb_polymer_entity_container_identifiers
+      if (identifiers?.auth_asym_ids?.length) {
+        chain = identifiers.auth_asym_ids[0]
+        source = 'auth_asym_ids'
+      } else if (identifiers?.label_asym_ids?.length) {
+        chain = identifiers.label_asym_ids[0]
+        source = 'label_asym_ids'
+      } else if (entityId) {
+        chain = entityId
+        source = 'raw_chain'
+      }
+    }
+  } catch (e) {
+    console.warn(
+      'RCSB entity -> chain mapping failed, fallback to raw chain:',
+      pdbId,
+      rawTarget,
+      e,
+    )
+  }
+
+  const result: RcsbEntityChain | null = {
+    chain: chain ?? undefined,
+    source,
+    entry_id: entryId,
+    entity_id: entityId || undefined,
+  }
+  entityChainCache.set(key, result)
+  return result
+}
+
+/** 从 RCSB 原始 target（pdb_id_实体编号）中取出实体编号 */
+function entityIdFromRawTarget(rawTarget?: string): string {
+  if (!rawTarget) return ''
+  const parts = rawTarget.split('_')
+  return parts[parts.length - 1]?.trim() || ''
+}
+
+/** 把调用方给出的链（polymer ENTITY 编号或真实链字母）解析为 3Dmol 可用的真实链字母 */
+async function resolveTargetChain(): Promise<string | undefined | null> {
+  // 优先按 RCSB Data API 官方文档映射实体编号 -> 真实链（auth_asym_ids / label_asym_ids）
+  const entityId = entityIdFromRawTarget(props.entityTarget)
+  if (entityId && entityId !== props.chain?.trim()) {
+    const mapped = await resolveEntityChain(props.pdbId, props.entityTarget)
+    if (mapped?.chain) {
+      resolvedTargetChain.value = mapped.chain.toUpperCase()
+      return mapped.chain.toUpperCase()
+    }
+  }
+  // 未做映射（或映射失败）时使用调用方给出的原始链值
+  const rawChain = props.chain?.trim() || (props.hitInfo?.raw_target ? props.hitInfo.chain?.trim() : undefined)
+  if (rawChain) {
+    resolvedTargetChain.value = rawChain.toUpperCase()
+    return rawChain.toUpperCase()
+  }
+  resolvedTargetChain.value = undefined
+  return undefined
+}
+
 const props = defineProps<{
   pdbId: string
+  /** 调用方给出的链（原始值，通常是 RCSB polymer ENTITY 编号）；缺失时由 entityTarget 映射得到 */
   chain?: string
+  /** RCSB 原始 target（pdb_id_实体编号），用于映射实体编号 -> PDB 文件中的真实链字母 */
+  entityTarget?: string
   hitInfo?: PdbHitInfo
 }>()
 
@@ -82,6 +193,8 @@ const currentColorScheme = ref('chain')
 const spinning = ref(false)
 const darkBackground = ref(false)
 const pdbInfo = ref<PdbHitInfo | null>(null)
+/** 已映射得到的真实链字母（实体编号 -> 3Dmol 可用的链键） */
+const resolvedTargetChain = ref<string | undefined>(undefined)
 
 let viewer: any = null
 let $3Dmol: any = null
@@ -178,10 +291,10 @@ function buildStyleObject(): any {
   return { cartoon: { color: 'spectrum' } }
 }
 
-/** 应用链筛选（如果指定了 chain） */
+/** 应用链筛选（如果指定了链） */
 function getSelectionObject(): any {
-  if (props.chain) {
-    return { chain: props.chain.toUpperCase() }
+  if (targetChain.value) {
+    return { chain: targetChain.value.toUpperCase() }
   }
   return {}
 }
@@ -244,6 +357,9 @@ async function initViewer() {
       antialias: true,
     }
     viewer = $3Dmol.createViewer(viewerEl.value, config)
+
+    // 解析实体编号 -> 真实链（RCSB Data API 映射），得到 3Dmol 可直接使用的 chain 键
+    await resolveTargetChain()
 
     // 获取 PDB 数据
     const pdbData = await fetchPdbData(props.pdbId)
@@ -313,8 +429,10 @@ watch(() => props.pdbId, (newId) => {
   }
 })
 
-watch(() => props.chain, () => {
+watch(() => props.chain, async () => {
   if (viewer && props.pdbId) {
+    // 链可能是 RCSB 实体编号，切换后需要重新解析并应用样式
+    await resolveTargetChain()
     applyStyles()
     zoomToSelection()
   }

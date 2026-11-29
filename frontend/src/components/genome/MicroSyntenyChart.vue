@@ -354,6 +354,7 @@ import { buildMicroPairRows, buildPairBlockRows } from './microSynteny'
 import type {
   MicroGeneBox,
   MicroLayout,
+  MicroPairLink,
   MicroPairRow,
   PairBlockRow,
 } from './microSynteny'
@@ -636,8 +637,8 @@ function onTableRowClick(row: MicroPairRow): void {
 /** 多 block 两级表格第一级行（block 汇总行）点击：同样切换对应 block 下所有共线对的高亮，
  * 与二级展开行的行为保持一致 */
 function onPairBlockRowClick(row: PairBlockRow): void {
-  if (typeof props.rowClick === 'function') {
-    props.rowClick(row.pairs[0])
+  if (typeof props.rowClick === 'function' && row.pairs.length) {
+    props.rowClick(row.pairs[0]!)
     return
   }
   for (const pair of row.pairs) {

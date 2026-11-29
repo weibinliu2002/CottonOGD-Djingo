@@ -59,6 +59,7 @@
               <div v-else-if="selectedPdbId">
                 <ProteinStructureViewer
                   :pdb-id="selectedPdbId"
+                  :entity-target="selectedHit?.raw_target"
                   :chain="selectedHit?.chain"
                   :hit-info="selectedHit"
                 />
@@ -619,6 +620,7 @@ import {
   resolveOrthoGeneId,
   type MicrosyntenyResult,
   type OrthologOrthogroup,
+  type DictionaryEntry,
 } from '@/api/index'
 import { v4 as uuidv4 } from 'uuid'
 import { ElMessage } from 'element-plus'
@@ -783,8 +785,32 @@ const ogLoading = ref(false)
 const ogError = ref('')
 const activeOgCode = ref('')
 
-/** 按基因筛选：一个基因只属于一个 OG，只展示它所属的那一个 OG */
-const ogGroup = computed<OrthologOrthogroup | null>(() => ogGroups.value[0] ?? null)
+/**
+ * 按基因筛选：一个基因只属于一个 OG，只展示它所属的那一个 OG。
+ * 以成员基因列表（OrthoFinder 蛋白 ID 与 genemaster geneid）匹配查询基因，
+ * 匹配不到时回退展示第一个 OG（数据形状不匹配时的降级，保证页面仍有内容）。
+ */
+function geneInOgMembers(og: OrthologOrthogroup, gene: string): boolean {
+  const geneLower = gene.trim().toLowerCase()
+  if (!geneLower) return false
+  const members = [
+    ...(og.species_members ?? []),
+    ...(og.species_members ?? []).flatMap((member) => member.genes ?? []),
+  ]
+  return members.some(
+    (member) =>
+      member.ortho_gene?.toLowerCase() === geneLower ||
+      (member.genemaster_geneid ?? '').toLowerCase() === geneLower,
+  )
+}
+
+const ogGroup = computed<OrthologOrthogroup | null>(() => {
+  const gene = queryGeneId.value
+  if (gene) {
+    return geneInOgMembers(ogGroups.value[0], gene) ? ogGroups.value[0] : null
+  }
+  return ogGroups.value[0] ?? null
+})
 
 async function loadOrthogroups() {
   const gene = queryGeneId.value
@@ -798,7 +824,7 @@ async function loadOrthogroups() {
     const res = await getOrthologByGene(resolved)
     if (res.found && res.orthogroups.length) {
       ogGroups.value = res.orthogroups
-      activeOgCode.value = res.orthogroups[0].og_code
+      activeOgCode.value = res.orthogroups[0]?.og_code || ''
     } else {
       ogError.value = 'No orthogroup found for this gene.'
     }
@@ -843,6 +869,8 @@ const hasGffData = ref(false)
 interface PdbHit {
   rank: number
   pdb_id: string
+  /** RCSB 原始 target 名（pdb_id_实体编号），用于映射实体编号 -> PDB 文件真实链 */
+  raw_target?: string
   chain: string
   evalue: number
   bitscore: number

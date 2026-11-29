@@ -151,7 +151,7 @@ onMounted(async () => {
   try {
     const res = await getGwasTraits()
     traits.value = res.data ?? []
-    if (traits.value.length) traitCode.value = traits.value[0].code
+    if (traits.value.length) traitCode.value = traits.value[0]!.code
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -161,7 +161,7 @@ onMounted(async () => {
   try {
     const res = await getVariantSets()
     sets.value = res.data ?? []
-    if (sets.value.length) setId.value = sets.value[0].id
+    if (sets.value.length) setId.value = sets.value[0]!.id
   } catch (e) {
     error.value = String(e)
   } finally {

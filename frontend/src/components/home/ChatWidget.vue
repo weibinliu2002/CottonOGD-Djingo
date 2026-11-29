@@ -4,7 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { ChatDotRound, Close, Promotion, Plus, Loading } from '@element-plus/icons-vue'
-import { apiPost, type ApiEnvelope } from '@/utils/api'
+import { apiPost } from '@/utils/api'
+import type { AiChatResult } from '@/api'
 
 const { t } = useI18n()
 
@@ -69,7 +70,7 @@ async function sendMessage() {
   await scrollToListEnd()
 
   try {
-    const res = await apiPost<ApiEnvelope>(CHAT_API, { message: text, clear_history: pendingClear.value }, { timeout: AI_TIMEOUT_MS })
+    const res = await apiPost<AiChatResult>(CHAT_API, { message: text, clear_history: pendingClear.value }, { timeout: AI_TIMEOUT_MS })
     pendingClear.value = false
     if (res && res.success && res.answer) {
       messages.value.push({ role: 'assistant', content: res.answer, tools: res.tool_calls })

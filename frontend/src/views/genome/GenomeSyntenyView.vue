@@ -824,6 +824,7 @@ function buildMicroLayout(data: MicrosyntenyResult | null): MicroLayout | null {
     for (let i = 1; i < pairTrace.length; i++) {
       const prev = pairTrace[i - 1]
       const cur = pairTrace[i]
+      if (!prev || !cur) continue
       const sourceDir = Math.sign(cur.sourceStart - prev.sourceStart)
       const targetDir = Math.sign(cur.targetStart - prev.targetStart)
       if (sourceDir !== 0 && targetDir !== 0 && sourceDir !== targetDir) {
@@ -992,7 +993,7 @@ watch(
       return
     }
     if (!rows.some((row) => row.blockId === selectedMicroBlockId.value)) {
-      selectedMicroBlockId.value = rows[0].blockId
+      selectedMicroBlockId.value = rows[0]!.blockId
     }
   },
   { immediate: true },
@@ -1341,10 +1342,10 @@ function chromosomeOfGene(id: string, isSource: boolean): string {
   if (!id) return ''
   if (isSource) {
     const m = id.match(/^(.+?)G\d+/)
-    return m ? m[1] : ''
+    return m ? m[1]! : ''
   }
   const m = id.match(/([A-Za-z]\d+)G\d+/)
-  return m ? m[1] : ''
+  return m ? m[1]! : ''
 }
 
 /** 批量读取基因坐标；单次最多 5000 个（实测后端 5000 个约 2.4s） */
@@ -1376,9 +1377,9 @@ function spanFor(chr: string, locations: GeneLocationRow[]): string {
 function parseRegionRange(value: string): RegionRange | null {
   const m = value.trim().match(/^([^:]+):([\d,]+)-([\d,]+)$/)
   if (!m) return null
-  const chr = m[1].trim()
-  const a = Number(m[2].replace(/,/g, ''))
-  const b = Number(m[3].replace(/,/g, ''))
+  const chr = m[1]!.trim()
+  const a = Number(m[2]!.replace(/,/g, ''))
+  const b = Number(m[3]!.replace(/,/g, ''))
   if (!chr || !Number.isFinite(a) || !Number.isFinite(b)) return null
   return { chr, start: Math.min(a, b), end: Math.max(a, b) }
 }
@@ -1400,7 +1401,10 @@ function spanOfGenes(genes: SyntenyTrackGene[], chr: string): string {
 /** 区块首尾基因（表格只展示区间，取两端足够） */
 function sampleBlockGenes(genes: string[]): string[] {
   if (!genes.length) return []
-  return genes.length > 2 ? [genes[0], genes[genes.length - 1]] : genes.slice(0, 2)
+  const last = genes[genes.length - 1]!
+  return genes.length > 2
+    ? [genes[0]!, last]
+    : genes.slice(0, 2)
 }
 
 /** 从已加载的 .bed 坐标表本地计算区块区间：不产生任何网络请求。
@@ -1411,8 +1415,9 @@ function spanFromBed(bed: Map<string, BedGene>, chr: string, genes: string[]): R
     .filter((g): g is BedGene => !!g)
     .filter((g) => !chr || g.chr === chr)
   if (!hits.length) return null
+  const first = hits[0]!
   return {
-    chr: hits[0].chr,
+    chr: first.chr,
     start: Math.min(...hits.map((g) => g.start)),
     end: Math.max(...hits.map((g) => g.end)),
   }
@@ -1528,6 +1533,7 @@ async function navigateToSyntenyResult(args: {
     query.ribbon_block = [b.s1, b.s2, b.t1, b.t2].join(',')
   }
   await router.push({ path: '/genome/synteny', query })
+  return undefined
 }
 
 /** 点击基因块：复用 geneid_summary + 全局基因检索结果页打开基因详情 */
@@ -1719,10 +1725,10 @@ function microRibbonSpecs(data: MicrosyntenyResult): MicroRibbonSpec[] {
     const s = src.filter((g) => g.block_id === id).sort((a, b) => a.order - b.order)
     const t = tgt.filter((g) => g.block_id === id).sort((a, b) => a.order - b.order)
     if (!s.length || !t.length) continue
-    const sFirst = s[0]
-    const sLast = s[s.length - 1]
-    const tFirst = t[0]
-    const tLast = t[t.length - 1]
+    const sFirst = s[0]!
+    const sLast = s[s.length - 1]!
+    const tFirst = t[0]!
+    const tLast = t[t.length - 1]!
     if (!sFirst.chr || !tFirst.chr) continue
     specs.push({
       sourceChr: sFirst.chr,
@@ -1916,12 +1922,16 @@ const handleSubmit = async () => {
             // 按基因查询只能得到大块，会和用户点的块不一致
             const hint = ribbonBlockHint.value
             if (hint) {
+              const hint0 = hint[0]!
+              const hint1 = hint[1]!
+              const hint2 = hint[2]!
+              const hint3 = hint[3]!
               const sameSet = (a: string, b: string, x: string, y: string) =>
                 (a === x && b === y) || (a === y && b === x)
               const clicked = blocks.filter(
                 (b) =>
-                  sameSet(b.s1, b.s2, hint[0], hint[1]) &&
-                  sameSet(b.t1, b.t2, hint[2], hint[3]),
+                  sameSet(b.s1, b.s2, hint0, hint1) &&
+                  sameSet(b.t1, b.t2, hint2, hint3),
               )
               if (clicked.length) return clicked
             }
@@ -1935,7 +1945,7 @@ const handleSubmit = async () => {
       // 全基因组 / 按区域：统一用 include_blocks=true 拉一次数据，
       // 既用于桑葚图（染色体级 sankey），又用于块/基因表格，避免表格单独再拉一次 4.3 MiB 全量 blocks 导致明显延迟。
       // 全基因组时后端返回全部染色体级桑葚图；按区域时从 “染色体:起-止” 中解析染色体名后过滤（后端当前按染色体聚合）
-      const chromosome = mode.value === 'region' ? region.value.trim().split(':')[0].trim() : undefined
+      const chromosome = mode.value === 'region' ? (region.value.trim().split(':')[0]?.trim() ?? '') : undefined
       const range = mode.value === 'region' ? parseRegionRange(region.value) : null
       const res = await getGenomeSynteny({
         source: sourceGenome.value,

@@ -56,15 +56,15 @@ const speciesSizeData = computed(() => {
       const v = parseFloat(s.Busco)
       if (!isNaN(v)) buscoPct = v <= 1 ? +(v * 100).toFixed(2) : +v.toFixed(2)
     }
-    const entry = (map[name] || {})
+    const entry = map[name] ?? { totalGb: 0, count: 0, busco: null }
     entry.totalGb += sizeGb ?? 0
     entry.count += 1
     entry.busco = buscoPct ?? entry.busco
     map[name] = entry
   })
-  return Object.values(map).map((it) => ({
-    species: Object.keys(map).find((n) => n === it.species) ?? it.species,
-    genomeName: it.species,
+  return Object.entries(map).map(([species, it]) => ({
+    species,
+    genomeName: species,
     sizeGb: it.totalGb / (it.count || 1),
     buscoPct: it.busco,
   }))
@@ -141,19 +141,6 @@ function renderScatter() {
   if (!scatterRef.value) return
   if (!scatterChart) scatterChart = echarts.init(scatterRef.value)
   const speciesList = scatterSpecies.value.filter((s) => speciesFilter.value ? s === speciesFilter.value : true)
-  // 同物种点之间的间距（数值 x 轴单位）：点数多时自动缩小，保证聚簇不超出 ±1 边界
-  const maxCount = Math.max(
-    ...speciesList.reduce((acc: number[], s) => {
-      const i = acc.indexOf(s)
-      if (i < 0) acc.push(s)
-      return acc
-    }, []).reduce((acc: number[], it) => {
-      const i = acc.indexOf(it)
-      if (i < 0) acc.push(it)
-      return acc
-    }, []),
-  )
-  const step = maxCount > 1 ? Math.min(0.18, 1.8 / (maxCount - 1)) : 0.18
 
   // 先统计每个物种的基因组总数，用于居中散布
   const speciesCounts: Record<string, number> = {}
@@ -161,6 +148,9 @@ function renderScatter() {
     if (speciesFilter.value && it.species !== speciesFilter.value) return
     speciesCounts[it.species] = (speciesCounts[it.species] || 0) + 1
   })
+  // 同物种点之间的间距（数值 x 轴单位）：点数多时自动缩小，保证聚簇不超出 ±1 边界
+  const maxCount = Math.max(1, ...Object.values(speciesCounts))
+  const step = maxCount > 1 ? Math.min(0.18, 1.8 / (maxCount - 1)) : 0.18
   const speciesSeen: Record<string, number> = {}
 
   const data = speciesSizeData.value
@@ -239,7 +229,7 @@ function renderScatter() {
   scatterChart.on('click', (p: any) => {
     if (p.componentType === 'series' && p.seriesType === 'scatter' && p.value?.[3]) {
       buscoFilter.value = ''
-      speciesFilter.value = selectedSpeciesFromScatter(p.value) ? '' : selectedSpeciesFromScatter(p.value)
+      speciesFilter.value = selectedSpeciesFromScatter(p.value) ? '' : (selectedSpeciesFromScatter(p.value) ?? '')
       nextTick(() => {
         renderBar()
         renderScatter()

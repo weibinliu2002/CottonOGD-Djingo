@@ -696,7 +696,7 @@ async function runOrthologs(): Promise<void> {
 
 function queryOrthologs(row: OgMemberRow): void {
   // ortho_gene 是 OrthoFinder 蛋白 ID（带后缀），是后端基因级接口认的键
-  orthologGene.value = row.ortho_gene || row.genemaster_geneid
+  orthologGene.value = row.ortho_gene || row.genemaster_geneid || ''
   activeTab.value = 'orthologs'
   void runOrthologs()
 }
@@ -733,7 +733,7 @@ async function runHog(): Promise<void> {
 }
 
 function queryHog(row: OgMemberRow): void {
-  hogGene.value = row.ortho_gene || row.genemaster_geneid
+  hogGene.value = row.ortho_gene || row.genemaster_geneid || ''
   activeTab.value = 'hog'
   void runHog()
 }

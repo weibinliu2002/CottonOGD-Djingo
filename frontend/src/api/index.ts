@@ -757,7 +757,7 @@ export async function getChromosomeLengths(genome: string): Promise<ChromosomeLe
     // 先读 JBrowse config 里的 faiLocation（以服务器实际配置为准），失败再按约定路径回退
     let uri = `/jbrowse/large/${encodeURIComponent(genome)}/${encodeURIComponent(genome)}.genome.fa.gz.fai`
     try {
-      const cfg = await httpInstance.get(`/assets/jbrowse/data/${encodeURIComponent(genome)}/config.json`)
+      const cfg: Record<string, any> = (await httpInstance.get(`/assets/jbrowse/data/${encodeURIComponent(genome)}/config.json`)) as Record<string, any>
       const adapter = cfg?.assemblies?.[0]?.sequence?.adapter
       const fai = adapter?.faiLocation
       const faiUri = fai?.uri ?? fai
@@ -1361,7 +1361,7 @@ export async function getOrthogroupsBySpecies(params: {
       orthogroups?: Array<OrthologOrthogroup & { n_sp?: number }>
     }
     // v1 把“所选物种覆盖数”命名为 n_sp，这里统一映射为 selected_species_count
-    const orthogroups = (res?.orthogroups ?? []).map((row) => ({
+    const orthogroups = (res?.orthogroups ?? []).map((row: OrthologOrthogroup & { n_sp?: number }) => ({
       ...row,
       selected_species_count: row.selected_species_count ?? row.n_sp ?? null,
     }))
@@ -1841,7 +1841,7 @@ export async function getOrthofinderStatistics(params: {
     const res = await httpInstance.get('/CottonOGD_api/api/v1/orthofinder/statistics/', {
       params: query,
     })
-    return (res ?? {}) as OrthofinderStatisticsResponse
+    return (res ?? {}) as unknown as OrthofinderStatisticsResponse
   } catch (err) {
     return { error: readBackendError(err) }
   }
