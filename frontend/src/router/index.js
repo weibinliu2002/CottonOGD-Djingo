@@ -9,6 +9,9 @@ const Contact_usView = () => import('@/views/common/Contact_usView.vue')
 const DownloadView = () => import('@/views/common/DownloadView.vue')
 const PlaceholderView = () => import('@/views/common/PlaceholderView.vue')
 
+// 物种页：承载基因组/基因统计 + 图表（原 BrowseGenomeView 的物种统计图表已迁移至此）
+const SpeciesView = () => import('@/views/genome/SpeciesView.vue')
+
 // Genome module
 const BrowseGenomeView = () => import('@/views/genome/BrowseGenomeView.vue')
 const GenomeDetailView = () => import('@/views/genome/GenomeDetailView.vue')
@@ -63,7 +66,6 @@ const TFView = () => import('@/views/tools/TFView.vue')
 const TRView = () => import('@/views/tools/TRView.vue')
 const PrimerView = () => import('@/views/tools/PrimerView.vue')
 const ConversionView = () => import('@/views/tools/ConversionView.vue')
-const MotifView = () => import('@/views/tools/MotifView.vue')
 
 const TreeView = () => import('@/views/test/tree.vue')
 
@@ -151,13 +153,13 @@ const routes = [
   {
     path: '/species/diploid',
     name: 'DiploidSpecies',
-    component: BrowseGenomeView,
+    component: SpeciesView,
     meta: { ploidy: 'Diploid' }
   },
   {
     path: '/species/tetraploid',
     name: 'TetraploidSpecies',
-    component: BrowseGenomeView,
+    component: SpeciesView,
     meta: { ploidy: 'Tetraploid' }
   },
   {
@@ -475,11 +477,6 @@ const routes = [
     path: '/tools/conversion',
     name: 'CoordinateConversion',
     component: ConversionView
-  },
-  {
-    path: '/tools/motif',
-    name: 'MotifAnalysis',
-    component: MotifView
   },
 
   // Placeholder routes for future features

@@ -15,6 +15,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Search, Link } from '@element-plus/icons-vue'
 import OrthogroupAnalysis from '@/components/data-display/OrthogroupAnalysis.vue'
+import OrthofinderStatistics from '@/components/data-display/OrthofinderStatistics.vue'
 import {
   getOrthogroupsBySpecies,
   getOrthologMeta,
@@ -123,6 +124,8 @@ const ogList = ref<OrthologOrthogroup[]>([])
 const ogTotal = ref(0)
 const ogLoading = ref(false)
 const ogError = ref('')
+/** 右侧结果默认隐藏，只有用户主动查询后才展示表格 */
+const hasQueried = ref(false)
 
 /** 单拷贝的严格定义（交接文档 B.1）：覆盖全部物种且每物种恰好 1 个基因 */
 const totalForSingleCopy = computed(() => totalSpecies.value || undefined)
@@ -153,6 +156,7 @@ function buildQuery() {
 /** 重新请求后端；resetPage=true 时回到第 1 页（筛选条件变化时使用） */
 async function reloadBrowsing(resetPage = false): Promise<void> {
   if (resetPage) ogPage.value = 1
+  hasQueried.value = true
   ogLoading.value = true
   ogError.value = ''
   try {
@@ -381,7 +385,6 @@ function openGene(genemasterGeneid: string | null): void {
 onMounted(async () => {
   const meta = await getOrthologMeta()
   metaList.value = meta
-  await reloadBrowsing()
   // 主页 Orthologs 检索深链：?og=OGxxxx 直接跳到 OG 详情页（保留原行为）
   const og = route.query.og as string | undefined
   if (og) {
@@ -395,18 +398,22 @@ onMounted(async () => {
     <h2 class="ortholog-page__title">{{ t('orthogroup') }}</h2>
 
     <el-row :gutter="16" class="ortholog-layout">
-      <!-- 左侧：查询栏（基因组树 → OG 筛选 → 按基因检索） -->
+      <!-- 左侧：统一查询栏（基因组树 / OG 筛选 / 按基因检索 合并为一个卡片） -->
       <el-col :span="6" class="genome-col">
         <div class="ortholog-side">
-          <el-card class="genome-panel" shadow="never">
-              <template #header>
-                <div class="genome-panel__head">
-                  <span>{{ t('ortholog_species') }}</span>
-                  <el-button link type="primary" size="small" @click="toggleSelectAll">
-                    {{ isAllSelected ? t('clear_all') : t('select_all') }}
-                  </el-button>
-                </div>
-              </template>
+          <el-card class="query-panel" shadow="never">
+            <template #header>
+              <span class="query-panel__title">{{ t('query') }}</span>
+            </template>
+
+            <!-- 1. 基因组 -->
+            <div class="query-section">
+              <div class="query-section__head">
+                <span class="side-card__title">{{ t('ortholog_species') }}</span>
+                <el-button link type="primary" size="small" @click="toggleSelectAll">
+                  {{ isAllSelected ? t('clear_all') : t('select_all') }}
+                </el-button>
+              </div>
               <el-input
                 v-model="genomeKeyword"
                 class="genome-panel__search"
@@ -430,117 +437,124 @@ onMounted(async () => {
               <div class="genome-panel__count">
                 {{ t('selected_genomes') }} {{ selectedSpecies.length }} / {{ totalSpecies }}
               </div>
-          </el-card>
+            </div>
 
-          <!-- OG 筛选 -->
-          <el-card class="side-card" shadow="never">
-            <template #header>
-              <span class="side-card__title">{{ t('homology_browse') }}</span>
-            </template>
-            <div class="side-filters">
-              <el-input
-                v-model="ogIdInput"
-                :placeholder="t('og_id_filter_placeholder')"
-                clearable
-                size="default"
-                @keyup.enter="submitFilters"
-              />
-              <el-radio-group v-model="ogIdMode" size="small" class="side-radios">
-                <el-radio-button value="like">{{ t('og_match_like') }}</el-radio-button>
-                <el-radio-button value="exact">{{ t('og_match_exact') }}</el-radio-button>
-              </el-radio-group>
-              <el-checkbox v-model="singleCopyOnly" size="default">
-                {{ t('homology_single_copy_only') }}
-              </el-checkbox>
-              <el-radio-group v-if="selectedSpecies.length" v-model="speciesMode" size="small" class="side-radios">
-                <el-radio value="all">{{ t('shared_ogs') }}</el-radio>
-                <el-radio value="any">Any</el-radio>
-              </el-radio-group>
+            <el-divider class="query-divider" />
 
-              <div class="side-field">
-                <span class="side-label">{{ t('gene_count') }}</span>
-                <div class="side-range">
-                  <el-input-number v-model="minGenes" :min="0" :controls="false" size="small" class="range-input" :placeholder="t('og_min')" />
-                  <span class="range-sep">–</span>
-                  <el-input-number v-model="maxGenes" :min="0" :controls="false" size="small" class="range-input" :placeholder="t('og_max')" />
-                </div>
+            <!-- 2. OG 筛选 -->
+            <div class="query-section">
+              <div class="query-section__head">
+                <span class="side-card__title">{{ t('homology_browse') }}</span>
               </div>
-              <div class="side-field">
-                <span class="side-label">{{ t('species_count') }}</span>
-                <div class="side-range">
-                  <el-input-number v-model="minSpecies" :min="0" :controls="false" size="small" class="range-input" :placeholder="t('og_min')" />
-                  <span class="range-sep">–</span>
-                  <el-input-number v-model="maxSpecies" :min="0" :controls="false" size="small" class="range-input" :placeholder="t('og_max')" />
-                </div>
-              </div>
-              <div v-if="selectedSpecies.length" class="side-field">
-                <span class="side-label">{{ t('og_selected_species_count') }}</span>
-                <div class="side-range">
-                  <el-input-number v-model="minCoverage" :min="0" :controls="false" size="small" class="range-input" :placeholder="t('og_min')" />
-                  <span class="range-sep">–</span>
-                  <el-input-number v-model="maxCoverage" :min="0" :controls="false" size="small" class="range-input" :placeholder="t('og_max')" />
-                </div>
-              </div>
-              <div class="side-field">
-                <span class="side-label">{{ t('og_sort') }}</span>
-                <el-select v-model="sortBy" size="small" class="side-select" @change="submitFilters">
-                  <el-option :label="t('og_sort_selected')" value="selected_species" />
-                  <el-option :label="t('gene_count')" value="gene_count" />
-                  <el-option :label="t('species_count')" value="species_count" />
-                  <el-option :label="t('og_code')" value="og_code" />
-                </el-select>
-              </div>
+              <div class="side-filters">
+                <el-input
+                  v-model="ogIdInput"
+                  :placeholder="t('og_id_filter_placeholder')"
+                  clearable
+                  size="default"
+                  @keyup.enter="submitFilters"
+                />
+                <el-radio-group v-model="ogIdMode" size="small" class="side-radios">
+                  <el-radio-button value="like">{{ t('og_match_like') }}</el-radio-button>
+                  <el-radio-button value="exact">{{ t('og_match_exact') }}</el-radio-button>
+                </el-radio-group>
+                <el-checkbox v-model="singleCopyOnly" size="default">
+                  {{ t('homology_single_copy_only') }}
+                </el-checkbox>
+                <el-radio-group v-if="selectedSpecies.length" v-model="speciesMode" size="small" class="side-radios">
+                  <el-radio value="all">{{ t('shared_ogs') }}</el-radio>
+                  <el-radio value="any">Any</el-radio>
+                </el-radio-group>
 
-              <div class="side-actions">
-                <el-button type="primary" size="default" :loading="ogLoading" @click="submitFilters">
-                  <el-icon><Search /></el-icon>
-                  {{ t('sty_query') }}
-                </el-button>
-                <el-button size="default" @click="resetFilters">{{ t('og_reset_filters') }}</el-button>
+                <div class="side-field">
+                  <span class="side-label">{{ t('gene_count') }}</span>
+                  <div class="side-range">
+                    <el-input-number v-model="minGenes" :min="0" :controls="false" size="small" class="range-input" :placeholder="t('og_min')" />
+                    <span class="range-sep">–</span>
+                    <el-input-number v-model="maxGenes" :min="0" :controls="false" size="small" class="range-input" :placeholder="t('og_max')" />
+                  </div>
+                </div>
+                <div class="side-field">
+                  <span class="side-label">{{ t('species_count') }}</span>
+                  <div class="side-range">
+                    <el-input-number v-model="minSpecies" :min="0" :controls="false" size="small" class="range-input" :placeholder="t('og_min')" />
+                    <span class="range-sep">–</span>
+                    <el-input-number v-model="maxSpecies" :min="0" :controls="false" size="small" class="range-input" :placeholder="t('og_max')" />
+                  </div>
+                </div>
+                <div v-if="selectedSpecies.length" class="side-field">
+                  <span class="side-label">{{ t('og_selected_species_count') }}</span>
+                  <div class="side-range">
+                    <el-input-number v-model="minCoverage" :min="0" :controls="false" size="small" class="range-input" :placeholder="t('og_min')" />
+                    <span class="range-sep">–</span>
+                    <el-input-number v-model="maxCoverage" :min="0" :controls="false" size="small" class="range-input" :placeholder="t('og_max')" />
+                  </div>
+                </div>
+                <div class="side-field">
+                  <span class="side-label">{{ t('og_sort') }}</span>
+                  <el-select v-model="sortBy" size="small" class="side-select" @change="submitFilters">
+                    <el-option :label="t('og_sort_selected')" value="selected_species" />
+                    <el-option :label="t('gene_count')" value="gene_count" />
+                    <el-option :label="t('species_count')" value="species_count" />
+                    <el-option :label="t('og_code')" value="og_code" />
+                  </el-select>
+                </div>
+
+                <div class="side-actions">
+                  <el-button type="primary" size="default" :loading="ogLoading" @click="submitFilters">
+                    <el-icon><Search /></el-icon>
+                    {{ t('search') }}
+                  </el-button>
+                  <el-button size="default" @click="resetFilters">{{ t('og_reset_filters') }}</el-button>
+                </div>
               </div>
             </div>
-          </el-card>
 
-          <!-- 按基因检索 -->
-          <el-card class="side-card" shadow="never">
-            <template #header>
-              <span class="side-card__title">{{ t('ortholog_search') }}</span>
-            </template>
-            <el-input
-              v-model="geneInput"
-              :placeholder="t('ortholog_gene_placeholder')"
-              clearable
-              @keyup.enter="searchByGene"
-            />
-            <el-button
-              type="primary"
-              class="side-gene-btn"
-              :loading="geneLoading"
-              @click="searchByGene"
-            >
-              <el-icon><Search /></el-icon>
-              {{ t('search') }}
-            </el-button>
-            <el-alert v-if="geneError" type="warning" :title="geneError" show-icon :closable="false" class="side-gene-alert" />
-            <div v-if="geneOgCodes.length" class="ortholog-og-chips side-gene-chips">
-              <el-tag
-                v-for="code in geneOgCodes"
-                :key="code"
-                class="ortholog-og-chip"
-                size="small"
-                :type="selectedOg === code ? 'primary' : 'info'"
-                effect="plain"
-                @click="selectOg(code)"
+            <el-divider class="query-divider" />
+
+            <!-- 3. 按基因检索 -->
+            <div class="query-section">
+              <div class="query-section__head">
+                <span class="side-card__title">{{ t('ortholog_search') }}</span>
+              </div>
+              <el-input
+                v-model="geneInput"
+                :placeholder="t('ortholog_gene_placeholder')"
+                clearable
+                @keyup.enter="searchByGene"
+              />
+              <el-button
+                type="primary"
+                class="side-gene-btn"
+                :loading="geneLoading"
+                @click="searchByGene"
               >
-                {{ code }}
-              </el-tag>
+                <el-icon><Search /></el-icon>
+                {{ t('search') }}
+              </el-button>
+              <el-alert v-if="geneError" type="warning" :title="geneError" show-icon :closable="false" class="side-gene-alert" />
+              <div v-if="geneOgCodes.length" class="ortholog-og-chips side-gene-chips">
+                <el-tag
+                  v-for="code in geneOgCodes"
+                  :key="code"
+                  class="ortholog-og-chip"
+                  size="small"
+                  :type="selectedOg === code ? 'primary' : 'info'"
+                  effect="plain"
+                  @click="selectOg(code)"
+                >
+                  {{ code }}
+                </el-tag>
+              </div>
             </div>
           </el-card>
         </div>
       </el-col>
 
-      <!-- 右侧：结果 -->
+      <!-- 右侧：结果 + 统计面板（统计在结果右侧） -->
       <el-col :span="18">
+        <el-row :gutter="16">
+          <el-col :xs="24" :span="16">
         <!-- 按基因检索命中：所选 OG 的成员基因 -->
         <el-card v-if="geneOgs.length" class="ortholog-card ortholog-card--gene" shadow="never">
           <div class="ortholog-subhead">
@@ -587,7 +601,12 @@ onMounted(async () => {
           </div>
         </el-card>
 
-        <el-card class="ortholog-card" shadow="never">
+        <!-- 默认隐藏结果：查询后再显示表格 -->
+        <el-card v-if="!hasQueried && !geneOgs.length" class="ortholog-card ortholog-card--empty" shadow="never">
+          <el-empty :description="t('ortholog_query_hint')" :image-size="120" />
+        </el-card>
+
+        <el-card v-else class="ortholog-card" shadow="never">
               <el-alert v-if="ogError" type="warning" :title="ogError" show-icon class="mb-4" />
 
               <div class="ortholog-oglist__total">
@@ -690,6 +709,18 @@ onMounted(async () => {
               </div>
 
         </el-card>
+          </el-col>
+
+          <!-- 比较基因组学统计（原 OG 详情页 summary，置于结果面板右侧） -->
+          <el-col :xs="24" :span="8">
+            <el-card class="ortholog-card ortholog-card--stats" shadow="never">
+              <template #header>
+                <span class="side-card__title">{{ t('stats_title') }}</span>
+              </template>
+              <OrthofinderStatistics :species-list="allSpeciesNames" />
+            </el-card>
+          </el-col>
+        </el-row>
       </el-col>
     </el-row>
 
@@ -753,6 +784,63 @@ onMounted(async () => {
 
 .genome-col {
   min-width: 0;
+}
+
+/* 合并后的统一查询卡片 */
+.query-panel {
+  border: 1px solid #e9ecef;
+  border-radius: 12px;
+}
+
+.query-panel :deep(.el-card__header) {
+  padding: 10px 14px;
+}
+
+.query-panel :deep(.el-card__body) {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.query-panel__title {
+  font-weight: 600;
+  color: #3a6ea5;
+  font-size: 0.98rem;
+}
+
+.query-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.query-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.query-divider {
+  margin: 2px 0;
+}
+
+.ortholog-card--empty :deep(.el-card__body) {
+  min-height: 380px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ortholog-card--stats {
+  height: 100%;
+}
+
+@media (max-width: 1200px) {
+  .ortholog-card--stats {
+    margin-top: 16px;
+  }
 }
 
 .side-card {
@@ -861,7 +949,7 @@ onMounted(async () => {
 }
 
 .genome-panel__tree {
-  max-height: 60vh;
+  max-height: 38vh;
   overflow-y: auto;
   border: 1px solid #eef1f4;
   border-radius: 8px;

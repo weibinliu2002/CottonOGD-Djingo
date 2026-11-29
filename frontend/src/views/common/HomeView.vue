@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
-import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Search, Loading } from '@element-plus/icons-vue'
@@ -18,61 +18,13 @@ import {
   type SearchIndexInfo,
 } from '@/utils/meiliSearchApi'
 import { useGenomeStore } from '@/stores/modules/genome'
-import echarts from '@/utils/echarts'
+import { getOrthofinderStatistics } from '@/api/index'
+import ModuleCard from '@/components/home/ModuleCard.vue'
 import NewsBox from '@/components/home/NewsBox.vue'
 
 const genomeStore = useGenomeStore()
 const router = useRouter()
 const navigationStore = useNavigationStore()
-
-// ECharts 实例
-let pieChart: echarts.ECharts | null = null
-let barChart: echarts.ECharts | null = null
-let scatterChart: echarts.ECharts | null = null
-const pieChartRef = ref<HTMLElement>()
-const barChartRef = ref<HTMLElement>()
-const scatterChartRef = ref<HTMLElement>()
-
-// 统计数据（从 genome store 动态计算，后续可扩展）
-const stats = computed(() => {
-  const genomeCount = genomeStore.allGenomes.length
-  const genomeTypeCount = genomeStore.genomeOptions.length
-  const speciesCount = genomeStore.speciesData.length
-
-  return [
-    {
-      icon: 'fas fa-dna',
-      value: genomeCount > 0 ? genomeCount.toString() : '...',
-      label: 'Genomes',
-    },
-    {
-      icon: 'fas fa-leaf',
-      value: speciesCount > 0 ? speciesCount.toString() : '...',
-      label: 'Cotton Species',
-    },
-    {
-      icon: 'fas fa-layer-group',
-      value: genomeTypeCount > 0 ? genomeTypeCount.toString() : '...',
-      label: 'Genome Types',
-    },
-    // 预留：基因数、转录因子数等，后续接入新 API 后填充
-    {
-      icon: 'fas fa-gene',
-      value: '200,000+',
-      label: 'Annotated Genes',
-    },
-    {
-      icon: 'fas fa-users',
-      value: '15,000+',
-      label: 'Orthogroups',
-    },
-    {
-      icon: 'fas fa-book',
-      value: '5,000+',
-      label: 'Literature References',
-    },
-  ]
-})
 
 // 英雄区浅色背景轮播（浅蓝 → 浅绿 → 浅黄 → 浅紫）：用 el-carousel 实现
 // 与图片轮播一致的滑动切换效果，暂用颜色渐变占位，后续可换浅色图片
@@ -83,377 +35,126 @@ const heroBackgrounds = [
   'linear-gradient(135deg, #ede9fe 0%, #f5f3ff 55%, #e9d5ff 100%)',
 ]
 
+// 统计条目（来自 Orthogenerator Statistics 总体统计）
+const genomeCount = ref('...')
+const geneCount = ref('...')
+const orthogroupCount = ref('...')
+const speciesCount = ref('...')
+
 onMounted(() => {
   genomeStore.fetchGenomes()
+  loadDatabaseStats()
 })
 
-// BUSCO 分布（饼图用）：按 ≥95 / 90-95 / 80-90 / 70-80 / <70 五区间统计
-const pieBuscoData = computed(() => {
-  const buckets = [
-    { name: '≥95', min: 95, max: Infinity, count: 0 },
-    { name: '90-95', min: 90, max: 95, count: 0 },
-    { name: '80-90', min: 80, max: 90, count: 0 },
-    { name: '70-80', min: 70, max: 80, count: 0 },
-    { name: '<70', min: -Infinity, max: 70, count: 0 },
-  ]
-  genomeStore.speciesData.forEach((s) => {
-    if (!s.Busco) return
-    const v = parseFloat(s.Busco)
-    if (isNaN(v)) return
-    const pct = v <= 1 ? v * 100 : v
-    for (const b of buckets) {
-      // 区间为左闭右开：[95, ∞) / [90,95) / [80,90) / [70,80) / (-∞,70)
-      if (pct >= b.min && pct < b.max) {
-        b.count++
-        break
+/** 从统计接口原始 [[key, value], ...] 解析为键值表（接口同时兼容包裹结构） */
+function parseOverallKv(res: Record<string, any> | null | undefined): Record<string, string> {
+  const raw = res?.raw ?? res?.data?.raw
+  if (Array.isArray(raw)) {
+    const kv: Record<string, string> = {}
+    for (const row of raw) {
+      if (Array.isArray(row) && row.length >= 2 && row[0] !== '' && row[0] != null) {
+        kv[String(row[0])] = String(row[1])
       }
     }
-  })
-  return buckets.filter((b) => b.count > 0).map((b) => ({ name: b.name, value: b.count }))
-})
-
-// 各棉花物种的基因组数量（柱状图用）：按 Cotton_Species 聚合，降序排列
-const barSpeciesData = computed(() => {
-  const count: Record<string, number> = {}
-  genomeStore.speciesData.forEach((s) => {
-    const name = s.Cotton_Species || s.name || s.alias || 'Unknown'
-    count[name] = (count[name] || 0) + 1
-  })
-  const sorted = Object.entries(count).sort((a, b) => b[1] - a[1])
-  return {
-    species: sorted.map(([name]) => name),
-    counts: sorted.map(([, c]) => c),
+    return kv
   }
-})
-
-// 各基因组的 Genome Size 与 BUSCO（散点图用，按物种分组）
-const scatterSizeData = computed(() => {
-  return genomeStore.speciesData
-    .map((s) => {
-      const genomeName = s.alias || s.name || 'Unknown'
-      const species = s.Cotton_Species || 'Unknown'
-      // 基因组大小 bp → Gb
-      const sizeGb =
-        typeof s.Genome_size === 'number' && s.Genome_size > 0
-          ? +(s.Genome_size / 1e9).toFixed(3)
-          : null
-      // BUSCO "0.952" → 95.2 (%)
-      let buscoPct: number | null = null
-      if (s.Busco) {
-        const v = parseFloat(s.Busco)
-        if (!isNaN(v)) {
-          buscoPct = v <= 1 ? +(v * 100).toFixed(2) : +v.toFixed(2)
-        }
-      }
-      return { species, genomeName, sizeGb, buscoPct }
-    })
-    .filter((it) => it.sizeGb !== null)
-})
-
-// 散点图 x 轴：去重后的物种列表（Cotton_Species）
-const scatterSpecies = computed(() => {
-  const set = new Set<string>()
-  scatterSizeData.value.forEach((it) => set.add(it.species))
-  return Array.from(set)
-})
-
-/** 初始化饼图：BUSCO 分布（5 区间） */
-function initPieChart() {
-  if (!pieChartRef.value || pieBuscoData.value.length === 0) return
-  pieChart = echarts.init(pieChartRef.value)
-  pieChart.setOption({
-    title: {
-      text: 'BUSCO Distribution',
-      left: 'center',
-      textStyle: { fontSize: 16 },
-    },
-    tooltip: {
-      trigger: 'item',
-      formatter: '{a} <br/>{b}: {c} ({d}%)',
-    },
-    legend: {
-      orient: 'vertical',
-      left: 'left',
-      top: 'middle',
-      textStyle: { fontSize: 12 },
-    },
-    // 颜色由高到低：红、橙、绿、蓝、灰
-    color: ['#F56C6C', '#E6A23C',   '#909399','#409EFF','#67C23A'],
-    series: [
-      {
-        name: 'BUSCO',
-        type: 'pie',
-        radius: ['40%', '70%'],
-        center: ['60%', '55%'],
-        avoidLabelOverlap: false,
-        itemStyle: {
-          borderRadius: 6,
-          borderColor: '#fff',
-          borderWidth: 2,
-        },
-        label: {
-          show: true,
-          formatter: '{b}: {c}',
-        },
-        data: pieBuscoData.value,
-      },
-    ],
-  })
-  // 点击扇区：跳转到基因组浏览页并按该 BUSCO 区间筛选
-  pieChart.off('click')
-  pieChart.on('click', (params: { name?: string }) => {
-    if (params?.name) {
-      router.push({ path: '/genome/browse', query: { busco: params.name } })
-    }
-  })
+  const fallback = (res?.overall_kv || res?.data || res) as Record<string, any> | undefined
+  return fallback && typeof fallback === 'object' && !Array.isArray(fallback) ? fallback : {}
 }
 
-/** 初始化柱状图：各棉花物种的基因组数量 */
-function initBarChart() {
-  if (!barChartRef.value || barSpeciesData.value.species.length === 0) return
-  barChart = echarts.init(barChartRef.value)
-  barChart.setOption({
-    title: {
-      text: 'Genomes per Cotton Species',
-      left: 'center',
-      textStyle: { fontSize: 16 },
-    },
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'shadow' },
-    },
-    grid: {
-      left: '3%',
-      right: '5%',
-      bottom: '20%',
-      containLabel: true,
-    },
-    // 基因组数量较多时支持横向缩放
-    dataZoom: [
-      { type: 'inside', start: 0, end: 100 },
-      { type: 'slider', height: 18, bottom: 8, start: 0, end: 100 },
-    ],
-    xAxis: {
-      type: 'category',
-      data: barSpeciesData.value.species,
-      axisLabel: {
-        rotate: 45,
-        fontSize: 11,
-        interval: 0,
-      },
-    },
-    yAxis: {
-      type: 'value',
-      name: 'Count',
-      minInterval: 1,
-    },
-    series: [
-      {
-        name: 'Genomes',
-        type: 'bar',
-        data: barSpeciesData.value.counts,
-        itemStyle: {
-          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: '#67C23A' },
-            { offset: 1, color: '#409EFF' },
-          ]),
-          borderRadius: [4, 4, 0, 0],
-        },
-        label: {
-          show: true,
-          position: 'top',
-          fontSize: 12,
-        },
-      },
-    ],
-  })
-  // 点击柱子：跳转到基因组浏览页并按该物种筛选
-  barChart.off('click')
-  barChart.on('click', (params: { name?: string }) => {
-    if (params?.name) {
-      router.push({ path: '/genome/browse', query: { cottonSpecies: params.name } })
-    }
-  })
+/** 数字千分位展示，非数字原样返回 */
+function formatCount(v: string | undefined, fallback: string): string {
+  if (v == null || v === '') return fallback
+  const n = Number(v.replace(/,/g, ''))
+  return Number.isFinite(n) ? n.toLocaleString() : v
 }
 
-/** 响应窗口大小变化 */
-function handleResize() {
-  pieChart?.resize()
-  barChart?.resize()
-  scatterChart?.resize()
+/** 从 Orthogenerator Statistics（总体）加载关键统计值，供首页统计条展示 */
+let statsLoading = false
+async function loadDatabaseStats() {
+  if (statsLoading) return
+  statsLoading = true
+  try {
+    const res = await getOrthofinderStatistics({ type: 'overall' })
+    const kv = parseOverallKv(res)
+    const species = kv['Number of species']
+    speciesCount.value = formatCount(species, String(genomeStore.speciesData.length || 0))
+    genomeCount.value = formatCount(species, String(genomeStore.speciesData.length || 0))
+    geneCount.value = formatCount(kv['Number of genes'], '...')
+    orthogroupCount.value = formatCount(kv['Number of orthogroups'], '...')
+  } catch (e) {
+    console.warn('Failed to load database statistics:', e)
+    // 回退：用基因组 store 的本地数据兜底
+    const local = String(genomeStore.speciesData.length || 0)
+    genomeCount.value = local
+    speciesCount.value = local
+    geneCount.value = '...'
+    orthogroupCount.value = '...'
+  } finally {
+    statsLoading = false
+  }
 }
 
-/** 初始化散点图（类火山图）：按物种分组聚集，每点为一个基因组，y=Genome Size (Gb)，颜色按 BUSCO 映射 */
-function initScatterChart() {
-  if (!scatterChartRef.value || scatterSizeData.value.length === 0) return
-  scatterChart = echarts.init(scatterChartRef.value)
-  const speciesList = scatterSpecies.value
-  // 同物种点之间的间距（数值 x 轴单位）：点数多时自动缩小，保证聚簇不超出 ±1 边界
-  const maxCount = Math.max(
-    ...scatterSizeData.value.reduce((acc: number[], it) => {
-      const i = speciesList.indexOf(it.species)
-      acc[i] = (acc[i] || 0) + 1
-      return acc
-    }, []),
-  )
-  const step = maxCount > 1 ? Math.min(0.18, 1.8 / (maxCount - 1)) : 0.18
-
-  // 先统计每个物种的基因组总数，用于居中散布
-  const speciesCounts: Record<string, number> = {}
-  scatterSizeData.value.forEach((it) => {
-    speciesCounts[it.species] = (speciesCounts[it.species] || 0) + 1
-  })
-  const speciesSeen: Record<string, number> = {}
-
-  // 数据项：name=基因组名（tooltip 显示），value=[x, Genome Size (Gb), BUSCO (%), 物种名]
-  // x 轴为类目轴，类目 i 的槽中心在 i + 0.5；同物种点在槽内居中散开并叠加随机左右抖动
-  const data = scatterSizeData.value.map((it) => {
-    const speciesIdx = speciesList.indexOf(it.species)
-    const total = speciesCounts[it.species] || 0
-    const j = speciesSeen[it.species] || 0
-    speciesSeen[it.species] = j + 1
-    const jitter = (Math.random() - 0.5) * 1.8
-    const x = speciesIdx + 0.5 + (j - (total - 1) / 2) * step + jitter
-    return {
-      name: it.genomeName,
-      value: [x, it.sizeGb, it.buscoPct, it.species],
-    }
-  })
-
-  scatterChart.setOption({
-    title: {
-      text: 'Genome Size per Species (colored by BUSCO)',
-      left: 'center',
-      textStyle: { fontSize: 16 },
-    },
-    tooltip: {
-      trigger: 'item',
-      formatter: (p: any) => {
-        const [, size, busco, species] = p.value as [number, number, number | null, string]
-        const buscoTxt = busco === null || busco === undefined ? 'N/A' : `${busco}%`
-        // 鼠标悬停显示基因组名称（p.name）
-        return `${p.name}<br/>Species: ${species}<br/>Genome Size: <b>${size} Gb</b><br/>BUSCO: <b>${buscoTxt}</b>`
-      },
-    },
-    grid: {
-      left: '4%',
-      right: '12%',
-      bottom: '18%',
-      top: '15%',
-      containLabel: true,
-    },
-    dataZoom: [
-      { type: 'inside', start: 0, end: 100 },
-      { type: 'slider', height: 18, bottom: 8, start: 0, end: 100 },
+/** 首页模块入口（对应现有 genome / expression / synteny / enrichment / homology / TF 模块） */
+const moduleEntries = [
+  {
+    titleKey: 'module_genome',
+    descKey: 'module_genome_desc',
+    icon: 'fas fa-dna',
+    color: '#3a6ea5',
+    links: [
+      { labelKey: 'genome', to: '/genome/browse' },
+      { labelKey: 'species', to: '/species' },
+      { labelKey: 'jbrowse', to: '/genome/jbrowse' },
     ],
-    xAxis: {
-      type: 'category',
-      data: speciesList,
-      // 类目轴 boundaryGap 两端自动各留半槽宽（比例边距），首尾物种不贴 y 轴
-      axisLabel: {
-        rotate: 30,
-        fontSize: 11,
-        interval: 0,
-      },
-      axisTick: { alignWithLabel: true },
-      // y 轴线不画在第一个类目处，而是贴绘图区左边缘
-      axisLine: { onZero: false },
-      splitLine: { show: false },
-    },
-    yAxis: {
-      type: 'value',
-      // 不从 0 开始：取数据最小值向下留 0.2 Gb 边距（保留一位小数），避免规整到 0
-      min: (value: { min: number; max: number }) =>
-        Math.floor((value.min - 0.2) * 10) / 10,
-      name: 'Genome Size (Gb)',
-      nameTextStyle: { color: '#3a6ea5' },
-      axisLabel: { color: '#3a6ea5', formatter: '{value} Gb' },
-      splitLine: { lineStyle: { type: 'dashed', color: '#eee' } },
-    },
-    // 按 BUSCO（value[2]）映射颜色：红 → 橙 → 蓝 → 绿
-    visualMap: {
-      min: 70,
-      max: 100,
-      dimension: 2,
-      orient: 'vertical',
-      right: 10,
-      top: 'middle',
-      text: ['High', 'Low'],
-      calculable: true,
-      itemHeight: 120,
-      inRange: {
-        color: ['#67C23A','#409EFF', '#E6A23C','#F56C6C'  ],
-      },
-    },
-    series: [
-      {
-        name: 'Genome Size',
-        type: 'scatter',
-        data,
-        symbolSize: 12,
-        clip: false,
-        itemStyle: { opacity: 0.85 },
-        emphasis: {
-          focus: 'self',
-          itemStyle: { borderWidth: 2, borderColor: '#333', shadowBlur: 6, shadowColor: 'rgba(0,0,0,0.3)' },
-        },
-      },
-    ],
-  })
-  // 点击散点：跳转到基因组浏览页并按该点所属物种筛选
-  scatterChart.off('click')
-  // params.value: [x, y, count, species]
-  scatterChart.on('click', (params: any) => {
-    const species = params?.value?.[3]
-    if (species) {
-      router.push({ path: '/genome/browse', query: { cottonSpecies: species } })
-    }
-  })
-}
-
-// 当 genome 数据加载完成后初始化图表
-watch(
-  () => genomeStore.genomeOptions,
-  (newVal) => {
-    if (newVal.length > 0) {
-      nextTick(() => {
-        initPieChart()
-        initBarChart()
-        initScatterChart()
-      })
-    }
   },
-)
+  {
+    titleKey: 'module_expression',
+    descKey: 'module_expression_desc',
+    icon: 'fas fa-chart-line',
+    color: '#2f9e8f',
+    links: [
+      { labelKey: 'gene_expression', to: '/expression/gene' },
+      { labelKey: 'efp', to: '/expression/efp' },
+    ],
+  },
+  {
+    titleKey: 'module_synteny',
+    descKey: 'module_synteny_desc',
+    icon: 'fas fa-project-diagram',
+    color: '#6f5bb8',
+    links: [{ labelKey: 'genome_synteny', to: '/genome/synteny' }],
+  },
+  {
+    titleKey: 'module_enrichment',
+    descKey: 'module_enrichment_desc',
+    icon: 'fas fa-filter',
+    color: '#d9822b',
+    links: [
+      { labelKey: 'go_enrichment', to: '/enrichment/go' },
+      { labelKey: 'kegg_enrichment', to: '/enrichment/kegg' },
+    ],
+  },
+  {
+    titleKey: 'module_homology',
+    descKey: 'module_homology_desc',
+    icon: 'fas fa-sitemap',
+    color: '#3a86a5',
+    links: [{ labelKey: 'orthogroup', to: '/homology' }],
+  },
+  {
+    titleKey: 'module_tf_tr',
+    descKey: 'module_tf_tr_desc',
+    icon: 'fas fa-user-tie',
+    color: '#c0567a',
+    links: [
+      { labelKey: 'tf', to: '/browse/tf' },
+      { labelKey: 'tr', to: '/browse/tr' },
+    ],
+  },
+]
 
-onMounted(() => {
-  window.addEventListener('resize', handleResize)
-  // 如果数据已加载，直接初始化
-  if (genomeStore.genomeOptions.length > 0) {
-    nextTick(() => {
-      initPieChart()
-      initBarChart()
-      initScatterChart()
-    })
-  }
-  // 拉取可检索的信息类型（基因 / 转录因子家族 ...）
-  getSearchIndexes().then((indexes) => {
-    searchIndexes.value = indexes
-    // 当前默认索引不可用时，回退到第一个可用索引
-    if (!indexes.some((i) => i.uid === selectedIndex.value && i.available)) {
-      const first = indexes.find((i) => i.available)
-      if (first) selectedIndex.value = first.uid
-    }
-  })
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', handleResize)
-  pieChart?.dispose()
-  barChart?.dispose()
-  scatterChart?.dispose()
-})
-
-// ==================== 统一检索（经后端代理 Meilisearch） ====================
+// 统一检索（经后端代理 Meilisearch）
 const PAGE_SIZE = 20
 const searchQuery = ref('')
 // 可检索的信息类型（基因、转录因子家族等），来自后端索引清单
@@ -827,132 +528,77 @@ const fillExample = (example: string) => {
         </div>
       </div>
     </section>
-    <!-- 数据库统计区域 -->
-     <!--
-      <section class="stats-section bg-light">
+    <!-- 数据库统计条：紧凑展示，只占页面很小一部分（数据来自 Orthogenerator Statistics 总体统计） -->
+    <section class="stats-strip-section">
       <div class="container">
-        <h2 class="section-title">{{ t('database_statistics') }}</h2>
-        <el-row :gutter="30">
-          <el-col v-for="(stat, index) in stats" :key="index" :xs="12" :sm="8" :md="4">
-            <div class="stats-card">
-              <div class="stats-icon">
-                <i :class="stat.icon"></i>
-              </div>
-              <div class="stats-content">
-                <div class="stats-value">{{ stat.value }}</div>
-                <div class="stats-label">{{ stat.label }}</div>
-              </div>
+        <div class="stats-strip">
+          <div class="stats-strip__item">
+            <i class="fas fa-dna"></i>
+            <div class="stats-strip__text">
+              <span class="stats-strip__value">{{ genomeCount }}</span>
+              <span class="stats-strip__label">{{ t('home_genome_count') }}</span>
             </div>
-          </el-col>
-        </el-row>
+          </div>
+          <div class="stats-strip__item">
+            <i class="fas fa-gene"></i>
+            <div class="stats-strip__text">
+              <span class="stats-strip__value">{{ geneCount }}</span>
+              <span class="stats-strip__label">{{ t('home_annotated_gene_count') }}</span>
+            </div>
+          </div>
+          <div class="stats-strip__item">
+            <i class="fas fa-layer-group"></i>
+            <div class="stats-strip__text">
+              <span class="stats-strip__value">{{ orthogroupCount }}</span>
+              <span class="stats-strip__label">{{ t('home_orthogroup_count') }}</span>
+            </div>
+          </div>
+          <div class="stats-strip__item">
+            <i class="fas fa-users"></i>
+            <div class="stats-strip__text">
+              <span class="stats-strip__value">{{ speciesCount }}</span>
+              <span class="stats-strip__label">{{ t('home_species_count') }}</span>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
-    -->
-    <!-- 图表可视化区域 -->
-    <section class="charts-section">
+
+    <!-- 数据模块入口（复用 ModuleCard，对应现有 genome / expression / synteny / enrichment 等模块） -->
+    <section class="modules-section">
       <div class="container">
-        <h2 class="section-title">{{ t('data_visualization') || 'Data Visualization' }}</h2>
-        <el-row :gutter="30">
-          <el-col :xs="24" :md="12">
-            <el-card shadow="hover">
-              <div ref="pieChartRef" class="chart-container"></div>
-            </el-card>
+        <h2 class="section-title">{{ t('module_entries') }}</h2>
+        <el-row :gutter="24">
+          <!-- 左侧：数据模块入口 -->
+          <el-col :xs="24" :md="18">
+            <el-row :gutter="24">
+              <el-col
+                v-for="entry in moduleEntries"
+                :key="entry.titleKey"
+                :xs="24"
+                :sm="12"
+                :md="8"
+                class="module-col"
+              >
+                <ModuleCard
+                  :title-key="entry.titleKey"
+                  :desc-key="entry.descKey"
+                  :icon="entry.icon"
+                  :color="entry.color"
+                  :links="entry.links"
+                />
+              </el-col>
+            </el-row>
           </el-col>
-          <el-col :xs="24" :md="12">
-            <el-card shadow="hover">
-              <div ref="barChartRef" class="chart-container"></div>
-            </el-card>
-          </el-col>
-        </el-row>
-        <el-row :gutter="30" class="mt-3">
-          <!-- 物种基因组大小散点图，右侧留新闻位 -->
-          <el-col :xs="24" :md="16">
-            <el-card shadow="hover">
-              <div ref="scatterChartRef" class="chart-container chart-container-wide"></div>
-            </el-card>
-          </el-col>
-          <el-col :xs="24" :md="8" class="news-aside-col">
+
+          <!-- 右侧：新闻公告（窄栏，占很小空间） -->
+          <el-col :xs="24" :md="6" class="news-col">
             <NewsBox />
           </el-col>
         </el-row>
       </div>
     </section>
-    <!-- 核心功能区域 -->
-    <section class="features-section">
-      <div class="container">
-        <h2 class="section-title">{{ t('core_features') }}</h2>
-        <el-row :gutter="24">
-          <!-- 浏览功能 -->
-          <el-col :span="8">
-            <el-card shadow="hover" class="feature-card">
-              <div class="feature-icon">
-                <i class="fas fa-database"></i>
-              </div>
-              <h3 class="feature-title">{{ t('browse') }}</h3>
-              <p class="feature-description">
-                Explore cotton genome data, species information, transcription factors, and transposable elements 
-                through intuitive browsing interfaces.
-              </p>
-              <div class="feature-actions">
-                <router-link to="/browse/tf">
-                  <el-button type="primary" plain size="medium">TF Database</el-button>
-                </router-link>
-                <router-link to="/browse/tr">
-                  <el-button type="primary" plain size="medium" class="ml-2">TR Database</el-button>
-                </router-link>
-              </div>
-            </el-card>
-          </el-col>
-          
-          <!-- 分析工具 -->
-          <el-col :span="8">
-            <el-card shadow="hover" class="feature-card">
-              <div class="feature-icon">
-                <i class="fas fa-tools"></i>
-              </div>
-              <h3 class="feature-title">Analysis {{ t('tools') }}</h3>
-              <p class="feature-description">
-                Utilize a suite of powerful tools for sequence analysis, functional annotation, 
-                expression analysis, and pathway enrichment.
-              </p>
-              <div class="feature-actions">
-                <router-link to="/tools/blastp">
-                  <el-button type="primary" plain size="medium">BLAST</el-button>
-                </router-link>
-                <router-link to="/tools/go-enrichment">
-                  <el-button type="primary" plain size="medium" class="ml-2">{{ t('go_enrichment') }}</el-button>
-                </router-link>
-              </div>
-            </el-card>
-          </el-col>
-          
-          <!-- 可视化功能 -->
-          <el-col :span="8">
-            <el-card shadow="hover" class="feature-card">
-              <div class="feature-icon">
-                <i class="fas fa-chart-pie"></i>
-              </div>
-              <h3 class="feature-title">Visualization</h3>
-              <p class="feature-description">
-                {{ t('view') }} genomic data interactively with {{ t('jbrowse') }}, explore gene expression patterns, 
-                and visualize pathway networks.
-              </p>
-              <div class="feature-actions">
-                <router-link to="/jbrowse">
-                  <el-button type="primary" plain size="medium">{{ t('jbrowse') }}</el-button>
-                </router-link>
-                <router-link to="/tools/gene-expression">
-                  <el-button type="primary" plain size="medium" class="ml-2">Expression</el-button>
-                </router-link>
-              </div>
-            </el-card>
-          </el-col>
-        </el-row>
-      </div>
-    </section>
-    
-    
-    
+
     <!-- 快速访问区域 -->
     <!--<section class="quick-access-section">
       <div class="container">
@@ -1340,17 +986,77 @@ const fillExample = (example: string) => {
 }
 
 /* 通用 section 样式 */
-.features-section,
+.modules-section,
 .quick-access-section,
 .partners-section {
-  padding: 60px 0;
+  padding: 48px 0;
   background-color: #ffffff;
 }
 
-.stats-section,
+.news-section,
 .news-research-section {
-  padding: 60px 0;
+  padding: 48px 0;
   background-color: #f8f9fa;
+}
+
+/* 紧凑统计条：只占页面很小一部分 */
+.stats-strip-section {
+  padding: 14px 0;
+  background-color: #f8f9fa;
+  border-top: 1px solid #e9ecef;
+  border-bottom: 1px solid #e9ecef;
+}
+
+.stats-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px 48px;
+}
+
+.stats-strip__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.stats-strip__item i {
+  font-size: 20px;
+  color: #3a6ea5;
+}
+
+.stats-strip__text {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.stats-strip__value {
+  font-size: 18px;
+  font-weight: 700;
+  color: #2c5282;
+}
+
+.stats-strip__label {
+  font-size: 13px;
+  color: #6c757d;
+}
+
+/* 模块入口卡片间距 */
+.module-col {
+  margin-bottom: 24px;
+}
+
+/* 右侧新闻栏：窄栏，占据很小空间 */
+.news-col {
+  margin-bottom: 24px;
+}
+
+@media (max-width: 768px) {
+  .news-col {
+    margin-top: 8px;
+  }
 }
 
 .section-title {

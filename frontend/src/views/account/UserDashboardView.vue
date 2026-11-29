@@ -135,10 +135,11 @@ async function deleteAccount() {
 </template>
 
 <style scoped>
+/* 铺满页面：移除固定最大宽度（页面铺满视口） */
 .dashboard {
-  max-width: 920px;
+  width: 100%;
   min-height: 430px;
-  margin: 0 auto;
+  margin: 0;
   padding: 48px 16px 72px;
 }
 

@@ -1,0 +1,25 @@
+"""annotations 域 v1 路由：GO/KEGG 注释与富集、字典查询、基因/OG 注释、iTAK。"""
+from django.urls import path
+
+from CottonOGD.api.annotations import views
+
+urlpatterns = [
+    path('go/annotation/', views.go_annotation,
+         name='v1_annotations_go_annotation'),
+    path('go/enrichment/', views.go_enrichment,
+         name='v1_annotations_go_enrichment'),
+    path('kegg/annotation/', views.kegg_annotation,
+         name='v1_annotations_kegg_annotation'),
+    path('kegg/enrichment/', views.kegg_enrichment,
+         name='v1_annotations_kegg_enrichment'),
+    path('dictionary/one/', views.dictionary_lookup_one,
+         name='v1_annotations_dictionary_one'),
+    path('dictionary/many/', views.dictionary_lookup_many,
+         name='v1_annotations_dictionary_many'),
+    path('gene/', views.gene_annotation_api,
+         name='v1_annotations_gene'),
+    path('orthogroup/', views.orthogroup_annotation_api,
+         name='v1_annotations_orthogroup'),
+    path('itek/', views.itak_classification_api,
+         name='v1_annotations_itak'),
+]

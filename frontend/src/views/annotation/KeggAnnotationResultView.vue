@@ -308,10 +308,8 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.container {
-  max-width: 1200px;
-  margin: 0 auto;
-}
+/* 铺满页面：全局 .container 已限制 100% 宽度 */
+/* 容器宽度移除（全局 .container 已覆盖） */
 
 .card {
   box-shadow: 0 2px 4px rgba(0,0,0,0.1);

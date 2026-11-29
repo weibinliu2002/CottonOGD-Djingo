@@ -421,11 +421,10 @@ const handleBlastSubmit = async () => {
 
 
 <style scoped>
-/* 椤甸潰瀹瑰櫒 */
+/* 铺满页面：全局 .container 已限制 100% 宽度 */
+/* 容器宽度移除（全局 .container 已覆盖） */
 .blastp-view {
-  max-width: 1400px;
-  margin: 0 auto;
-  padding: 20px;
+  /* 铺满页面：移除固定最大宽度 */
 }
 
 /* 椤甸潰鏍囬 */

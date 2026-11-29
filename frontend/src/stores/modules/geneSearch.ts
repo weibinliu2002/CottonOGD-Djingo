@@ -179,6 +179,9 @@ export const useGeneSearchStore = defineStore('geneSearch', () => {
             };
             console.log('Parsed Search Results:', searchResults.value);
 
+            // 新搜索完成：清空序列缓存，避免上一次搜索的序列残留污染本次搜索
+            invalidateSequenceCache();
+
             const dbIds = searchResults.value?.search_map
               ? Object.values(searchResults.value.search_map).map((item: any) => item.db_id).filter(Boolean)
               : [];
@@ -251,6 +254,9 @@ export const useGeneSearchStore = defineStore('geneSearch', () => {
         gene_kegg_result: data.gene_kegg_result || []
       };
       console.log('Parsed Search Results:', searchResults.value);
+
+      // 新搜索完成：清空序列缓存，避免上一次搜索的序列残留污染本次搜索
+      invalidateSequenceCache();
 
       const dbIds = searchResults.value?.search_map 
         ? Object.values(searchResults.value.search_map).map((item: any) => item.db_id).filter(Boolean)
@@ -345,6 +351,12 @@ export const useGeneSearchStore = defineStore('geneSearch', () => {
     sequenceLoading.value = {}
   }
 
+  // 新搜索完成后清空序列缓存：避免上一次搜索的序列残留污染本次搜索的缓存
+  function invalidateSequenceCache() {
+    sequenceCache.value = {}
+    sequenceLoading.value = {}
+  }
+
   return {
     // state
     searchInput,
@@ -361,6 +373,7 @@ export const useGeneSearchStore = defineStore('geneSearch', () => {
     clearError,
     setError,
     fetchSequence,
-    clearSequenceCache
+    clearSequenceCache,
+    invalidateSequenceCache
   }
 })

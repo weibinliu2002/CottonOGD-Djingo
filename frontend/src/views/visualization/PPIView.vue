@@ -259,9 +259,7 @@ onMounted(async () => {
 
 <style scoped>
 .ppi-page {
-  max-width: 1440px;
-  margin: 0 auto;
-  padding: 1.5rem;
+  /* 铺满页面：移除固定最大宽度（页面铺满视口） */
 }
 
 .ppi-page__header h1 {

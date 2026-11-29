@@ -511,7 +511,9 @@ export default {
         
         this.has_sequences = this.results.length > 0
         this.scheduleSequencePreload()
-        
+
+        // 新搜索完成后清空序列缓存：避免上一次搜索的序列残留污染本次搜索
+        this.geneSearchStore.invalidateSequenceCache()
       } catch (error) {
         console.error('鑾峰彇鏁版嵁澶辫触:', error)
         this.error = this.t('failed_to_fetch_data') + ': ' + (error.message || this.t('unknown_error'))

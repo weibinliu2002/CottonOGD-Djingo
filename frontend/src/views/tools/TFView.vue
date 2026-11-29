@@ -128,7 +128,7 @@
           <!-- 上方：系统发生树 -->
         <div class="main-content tree-panel">
           <h2>{{ t('phylotree') }}</h2>
-          <PhyloTreeViewer
+          <PhylocanvasViewer
             v-if="selectedGenomeName && selectedFamilyName"
             :key="treeKey"
             :genome="selectedGenomeName"
@@ -138,6 +138,13 @@
           />
           <el-empty v-else-if="!selectedGenomeName" :description="t('select_genome_first')" />
           <el-empty v-else :description="t('select_family_first')" />
+          <!-- 注释面板：展示所选基因的 iTAK HMM 域命中与 MEME 基序（复用既有 TFAnnotationPanel） -->
+          <TFAnnotationPanel
+            v-if="selectedGene"
+            :genome="selectedGenomeName"
+            :family="selectedFamilyName"
+            :gene="selectedGene"
+          />
         </div>
         </div>
       </div>
@@ -150,7 +157,8 @@
 <script>
 import { ref, onMounted, computed, watch, nextTick } from 'vue'
 import { QuestionFilled, VideoPlay, Search, View } from '@element-plus/icons-vue'
-import PhyloTreeViewer from '@/components/data-display/PhyloTreeViewer.vue'
+import PhylocanvasViewer from '@/components/data-display/PhylocanvasViewer.vue'
+import TFAnnotationPanel from '@/components/data-display/TFAnnotationPanel.vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import router from '@/router'
@@ -165,7 +173,7 @@ export default {
     VideoPlay,
     Search,
     View,
-    PhyloTreeViewer
+    TFAnnotationPanel,
   },
   setup() {
     const { t } = useI18n()
@@ -210,6 +218,8 @@ export default {
     )
     // 表格中勾选、需要在进化树中高亮的基因 id 列表
     const highlightGenes = ref([])
+    // 当前表格行选中的基因（用于跳转注释面板）
+    const selectedGene = ref('')
     const tfTableRef = ref(null)
 
     // 从 store 获取家族信息 / 列表 / 加载状态
@@ -427,9 +437,11 @@ export default {
       currentPage.value = 1
     }
 
-    // 处理行点击
+    // 处理行点击：将选中行的基因设为「注释面板」的基因（行点击不跳转，直接展示该基因注释）
     const handleRowClick = (row) => {
-      console.log('Selected row:', row)
+      if (row && row.TF_gene) {
+        selectedGene.value = row.TF_gene
+      }
     }
 
     // 处理基因链接点击
@@ -484,6 +496,7 @@ export default {
       handleFamilyCheck,
       // 表格 / 高亮
       tfTableRef,
+      selectedGene,
       highlightGenes,
       handleSelectionChange,
       searchQuery,

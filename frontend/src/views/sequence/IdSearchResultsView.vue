@@ -70,7 +70,7 @@
           </el-card>
         </el-col>
       </el-row>
-      
+
       <!-- 下方区域：功能模块导航 -->
       <el-card class="mb-4">
         <template #header>
@@ -128,6 +128,33 @@
                     </svg>
                   </span>
                   Sequence
+                </template>
+              </el-tab-pane>
+              <el-tab-pane label="Synteny" name="synteny">
+                <template #label>
+                  <span class="tab-icon">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M2 12h20" />
+                      <path d="M6 8v8" />
+                      <path d="M18 8v8" />
+                      <circle cx="12" cy="12" r="2" />
+                    </svg>
+                  </span>
+                  Synteny
+                </template>
+              </el-tab-pane>
+              <el-tab-pane label="Orthogroup / HOG" name="orthogroup">
+                <template #label>
+                  <span class="tab-icon">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <circle cx="6" cy="6" r="3" />
+                      <circle cx="18" cy="6" r="3" />
+                      <circle cx="12" cy="18" r="3" />
+                      <line x1="8.5" y1="7.5" x2="10.5" y2="16" />
+                      <line x1="15.5" y1="7.5" x2="13.5" y2="16" />
+                    </svg>
+                  </span>
+                  Orthogroup / HOG
                 </template>
               </el-tab-pane>
               <el-tab-pane label="GO annotation" name="goAnnotation" v-if="goAnnotationData.length > 0">
@@ -347,118 +374,210 @@
           </el-dialog>
         </div>
         
+        <!-- Synteny 内容（微共线性，与注释标签页同一区域） -->
+        <div v-if="activeTab === 'synteny'" class="tab-content">
+          <div class="synteny-toolbar">
+            <el-radio-group v-model="syntenyMode" size="small" @change="onSyntenyModeChange">
+              <el-radio-button value="intra">Intra</el-radio-button>
+              <el-radio-button value="inter">Inter</el-radio-button>
+            </el-radio-group>
+            <el-select
+              v-if="syntenyMode === 'inter'"
+              v-model="syntenyTarget"
+              size="small"
+              filterable
+              placeholder="Target genome"
+              class="synteny-target-select"
+              @change="loadSynteny"
+            >
+              <el-option
+                v-for="genome in interTargetOptions"
+                :key="genome"
+                :label="genome"
+                :value="genome"
+              />
+            </el-select>
+          </div>
+          <div class="synteny-content">
+            <el-skeleton v-if="microLoading" :rows="6" animated />
+            <el-alert
+              v-else-if="microError"
+              :title="microError"
+              type="info"
+              :closable="false"
+              show-icon
+            />
+            <MicroSyntenyChart
+              v-else-if="microLayout"
+              :layout="microLayout"
+              :query-gene-id="queryGeneId"
+              :source-id="queryGenomeId"
+              :target-id="syntenyMode === 'intra' ? queryGenomeId : syntenyTarget"
+              :only-query-default="true"
+            />
+            <el-empty v-else description="No synteny data" :image-size="80" />
+          </div>
+        </div>
+
+        <!-- Orthogroup / HOG 内容 -->
+        <div v-if="activeTab === 'orthogroup'" class="tab-content">
+          <div class="orthogroup-content">
+            <el-skeleton v-if="ogLoading" :rows="6" animated />
+            <el-alert
+              v-else-if="ogError"
+              :title="ogError"
+              type="info"
+              :closable="false"
+              show-icon
+            />
+            <el-tabs v-else-if="ogGroups.length > 1" v-model="activeOgCode" type="card">
+              <el-tab-pane
+                v-for="group in ogGroups"
+                :key="group.og_code"
+                :label="group.og_code"
+                :name="group.og_code"
+              />
+            </el-tabs>
+            <OrthogroupAnalysis
+              v-if="!ogLoading && !ogError && activeOgCode"
+              :og-code="activeOgCode"
+              compact
+            />
+            <el-empty
+              v-if="!ogLoading && !ogError && !activeOgCode"
+              description="No orthogroup data"
+              :image-size="80"
+            />
+          </div>
+        </div>
+
         <!-- GO Annotation 内容 -->
         <div v-if="activeTab === 'goAnnotation'" class="tab-content">
-          <!-- Molecular Function -->
-          <div v-if="molecularFunctionAnnotations.length > 0" class="mb-4">
-            <h4 class="annotation-title">
-              <el-tag type="primary" size="small">Molecular Function</el-tag>
-            </h4>
-            <el-table :data="molecularFunctionAnnotations" border stripe max-height="400">
-              <el-table-column label="GO ID" width="150">
-                <template #default="scope">
-                  <a :href="`https://www.ebi.ac.uk/QuickGO/term/${scope.row.id}`" target="_blank" rel="noopener noreferrer">
-                    {{ scope.row.id }}
-                  </a>
-                </template>
-              </el-table-column>
-              <el-table-column prop="term" label="Term" />
-            </el-table>
+          <div class="annotation-toolbar">
+            <span class="annotation-count">{{ deduplicatedGoAnnotations.length }} GO terms</span>
+            <el-input
+              v-model="goFilter"
+              size="small"
+              clearable
+              placeholder="Filter by GO ID, term or description"
+              class="annotation-search"
+            />
           </div>
-          
-          <!-- Biological Process -->
-          <div v-if="biologicalProcessAnnotations.length > 0" class="mb-4">
-            <h4 class="annotation-title">
-              <el-tag type="success" size="small">Biological Process</el-tag>
-            </h4>
-            <el-table :data="biologicalProcessAnnotations" border stripe max-height="400">
-              <el-table-column label="GO ID" width="150">
-                <template #default="scope">
-                  <a :href="`https://www.ebi.ac.uk/QuickGO/term/${scope.row.id}`" target="_blank" rel="noopener noreferrer">
-                    {{ scope.row.id }}
-                  </a>
-                </template>
-              </el-table-column>
-              <el-table-column prop="term" label="Term" />
-            </el-table>
-          </div>
-          
-          <!-- Cellular Component -->
-          <div v-if="cellularComponentAnnotations.length > 0" class="mb-4">
-            <h4 class="annotation-title">
-              <el-tag type="warning" size="small">Cellular Component</el-tag>
-            </h4>
-            <el-table :data="cellularComponentAnnotations" border stripe max-height="400">
-              <el-table-column label="GO ID" width="150">
-                <template #default="scope">
-                  <a :href="`https://www.ebi.ac.uk/QuickGO/term/${scope.row.id}`" target="_blank" rel="noopener noreferrer">
-                    {{ scope.row.id }}
-                  </a>
-                </template>
-              </el-table-column>
-              <el-table-column prop="term" label="Term" />
-            </el-table>
-          </div>
-          
-          <!-- 如果没有GO数据 -->
-          <div v-if="molecularFunctionAnnotations.length === 0 && biologicalProcessAnnotations.length === 0 && cellularComponentAnnotations.length === 0" class="text-muted">
-            No GO annotations available.
-          </div>
+          <el-table
+            :data="filteredGoAnnotationRows"
+            border
+            stripe
+            size="small"
+            max-height="600"
+          >
+            <el-table-column label="Namespace" width="170">
+              <template #default="scope">
+                <el-tag :type="scope.row.tag" size="small" effect="light">
+                  {{ scope.row.namespaceLabel }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="GO ID" width="140">
+              <template #default="scope">
+                <a
+                  class="annotation-link"
+                  :href="`https://www.ebi.ac.uk/QuickGO/term/${scope.row.id}`"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >{{ scope.row.id }}</a>
+              </template>
+            </el-table-column>
+            <el-table-column prop="term" label="Term" min-width="220" show-overflow-tooltip />
+            <el-table-column prop="description" label="Description" min-width="340" show-overflow-tooltip />
+            <template #empty>
+              <span class="text-muted">No matching GO annotations.</span>
+            </template>
+          </el-table>
         </div>
-        
+
         <!-- KEGG Annotation 内容 -->
         <div v-if="activeTab === 'keggAnnotation'" class="tab-content">
-          <div class="mb-4">
-            <el-table :data="keggAnnotationData" border stripe max-height="600">
-              <el-table-column label="KEGG ID" width="150">
-                <template #default="scope">
-                  <a :href="`https://www.genome.jp/dbget-bin/www_bget?ko+${scope.row.id}`" target="_blank" rel="noopener noreferrer">
-                    {{ scope.row.id }}
-                  </a>
-                </template>
-              </el-table-column>
-              <el-table-column prop="description" label="Description" />
-            </el-table>
+          <div class="annotation-toolbar">
+            <span class="annotation-count">{{ keggAnnotationData.length }} KEGG entries</span>
+            <el-input
+              v-model="keggFilter"
+              size="small"
+              clearable
+              placeholder="Filter by KEGG ID, name or description"
+              class="annotation-search"
+            />
           </div>
-        </div>
-        
-        <!-- Annotations 内容 -->
-        <div v-if="activeTab === 'annotations'" class="tab-content">
-          <!-- 按注释类型分组显示（排除GO和KEGG，它们有专门的标签页） -->
-          <div 
-            v-for="(annotationList, annotationType) in annotations" 
-            :key="annotationType" 
-            class="mb-4"
-            v-show="annotationType !== 'GO_annotation' && annotationType !== 'KEGG_annotation'"
+          <el-table
+            :data="filteredKeggAnnotationRows"
+            border
+            stripe
+            size="small"
+            max-height="600"
           >
-            <div v-if="annotationList.length > 0">
-              <h4 class="annotation-title">
-                <el-tag type="info" size="small">{{ getAnnotationLabel(annotationType) }}</el-tag>
-              </h4>
-              <el-table :data="annotationList" border>
-                <el-table-column label="Annotation ID" width="150">
-                  <template #default="scope">
-                    <a 
-                      v-if="scope.row.annotation_id && getAnnotationUrl(annotationType, scope.row.annotation_id)"
-                      :href="getAnnotationUrl(annotationType, scope.row.annotation_id) || undefined" 
-                      target="_blank" 
-                      rel="noopener noreferrer"
-                      class="annotation-link"
-                    >
-                      {{ scope.row.annotation_id }}
-                    </a>
-                    <span v-else>{{ scope.row.annotation_id || '-' }}</span>
-                  </template>
-                </el-table-column>
-                <el-table-column prop="annotation" label="Annotation" />
-              </el-table>
-            </div>
+            <el-table-column label="KEGG ID" width="140">
+              <template #default="scope">
+                <a
+                  class="annotation-link"
+                  :href="`https://www.genome.jp/dbget-bin/www_bget?ko+${scope.row.id}`"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >{{ scope.row.id }}</a>
+              </template>
+            </el-table-column>
+            <el-table-column prop="name" label="Name" min-width="200" show-overflow-tooltip />
+            <el-table-column prop="description" label="Description" min-width="340" show-overflow-tooltip />
+            <el-table-column label="EC" width="120">
+              <template #default="scope">{{ scope.row.ec || '-' }}</template>
+            </el-table-column>
+            <template #empty>
+              <span class="text-muted">No matching KEGG annotations.</span>
+            </template>
+          </el-table>
+        </div>
+
+        <!-- Annotations 内容：合并为统一表格，避免多张表堆叠错位 -->
+        <div v-if="activeTab === 'annotations'" class="tab-content">
+          <div class="annotation-toolbar">
+            <span class="annotation-count">{{ otherAnnotationRows.length }} annotations</span>
+            <el-input
+              v-model="otherFilter"
+              size="small"
+              clearable
+              placeholder="Filter by source, ID or annotation"
+              class="annotation-search"
+            />
           </div>
-          
-          <!-- 如果没有其他注释类型 -->
-          <div v-if="Object.keys(annotations).length === 0" class="text-muted">
-            No additional annotations available.
-          </div>
+          <el-table
+            :data="filteredOtherAnnotationRows"
+            border
+            stripe
+            size="small"
+            max-height="600"
+          >
+            <el-table-column label="Source" width="170">
+              <template #default="scope">
+                <el-tag size="small" effect="light" :type="annotationTagType(scope.row.sourceType)">
+                  {{ getAnnotationLabel(scope.row.sourceType) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="Annotation ID" width="200">
+              <template #default="scope">
+                <a
+                  v-if="scope.row.annotation_id && getAnnotationUrl(scope.row.sourceType, scope.row.annotation_id)"
+                  class="annotation-link"
+                  :href="getAnnotationUrl(scope.row.sourceType, scope.row.annotation_id) || undefined"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >{{ scope.row.annotation_id }}</a>
+                <span v-else>{{ scope.row.annotation_id || '-' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="annotation" label="Annotation" min-width="420" show-overflow-tooltip />
+            <template #empty>
+              <span class="text-muted">No matching annotations.</span>
+            </template>
+          </el-table>
         </div>
       </el-card>
     </div>
@@ -478,7 +597,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import httpInstance from '@/utils/http.js'
@@ -486,6 +605,17 @@ import SequenceDisplay from '@/components/data-display/SequenceDisplay.vue'
 import SequenceModal from '@/components/data-display/SequenceModal.vue'
 import GeneInfoCard from '@/components/data-display/GeneInfoCard.vue'
 import ProteinStructureViewer from '@/components/data-display/ProteinStructureViewer.vue'
+import MicroSyntenyChart from '@/components/genome/MicroSyntenyChart.vue'
+import OrthogroupAnalysis from '@/components/data-display/OrthogroupAnalysis.vue'
+import { buildMicroLayout } from '@/components/genome/microSynteny'
+import {
+  getMicrosynteny,
+  getSyntenyPairs,
+  getOrthologByGene,
+  resolveOrthoGeneId,
+  type MicrosyntenyResult,
+  type OrthologOrthogroup,
+} from '@/api/index'
 import { v4 as uuidv4 } from 'uuid'
 import { ElMessage } from 'element-plus'
 import { useGeneSearchStore } from '@/stores/modules/geneSearch'
@@ -562,6 +692,126 @@ const errorMessage = ref('')
 
 // 当前激活的标签页
 const activeTab = ref('sequence')
+
+// ==================== 共线性（intra / inter） ====================
+const queryGeneId = computed(() => result.value?.IDs || result.value?.geneid || '')
+const queryGenomeId = computed(() => result.value?.genome_id || '')
+
+const syntenyPairs = ref<{ source: string; target: string }[]>([])
+const syntenyMode = ref<'intra' | 'inter'>('intra')
+const syntenyTarget = ref('')
+const microData = ref<MicrosyntenyResult | null>(null)
+const microLoading = ref(false)
+const microError = ref('')
+
+const microLayout = computed(() =>
+  microData.value && queryGeneId.value
+    ? buildMicroLayout(microData.value, queryGeneId.value)
+    : null,
+)
+
+/** 与当前基因所在基因组有预计算共线性的其他基因组（inter 模式可选目标） */
+const interTargetOptions = computed(() => {
+  const g = queryGenomeId.value
+  const set = new Set<string>()
+  for (const p of syntenyPairs.value) {
+    if (p.source === g && p.target !== g) set.add(p.target)
+    if (p.target === g && p.source !== g) set.add(p.source)
+  }
+  return [...set].sort()
+})
+
+/** 当前基因组是否具备自身共线性（intra 模式可用） */
+const hasIntraPair = computed(() =>
+  syntenyPairs.value.some((p) => p.source === queryGenomeId.value && p.target === queryGenomeId.value),
+)
+
+async function loadSyntenyPairs() {
+  const res = await getSyntenyPairs()
+  if (res.code === 0 && Array.isArray(res.data?.pairs)) {
+    syntenyPairs.value = res.data.pairs
+  }
+}
+
+async function loadSynteny() {
+  const gene = queryGeneId.value
+  const genome = queryGenomeId.value
+  microData.value = null
+  microError.value = ''
+  if (!gene || !genome) return
+
+  const target = syntenyMode.value === 'intra' ? genome : syntenyTarget.value || interTargetOptions.value[0] || ''
+  if (!target) {
+    microError.value = 'No inter-genome synteny set is available for this genome.'
+    return
+  }
+  microLoading.value = true
+  try {
+    const res = await getMicrosynteny({ source: genome, target, gene_ids: gene })
+    if (res.code !== 0) {
+      microError.value = res.message || 'No precomputed synteny for this pair.'
+      return
+    }
+    microData.value = res.data
+    if (!microLayout.value) {
+      microError.value = 'This gene is not located in any syntenic block.'
+    }
+  } catch (e: any) {
+    microError.value = e?.message || 'Failed to load synteny data.'
+  } finally {
+    microLoading.value = false
+  }
+}
+
+function onSyntenyModeChange() {
+  if (syntenyMode.value === 'inter' && !syntenyTarget.value) {
+    syntenyTarget.value = interTargetOptions.value[0] || ''
+  }
+  loadSynteny()
+}
+
+// ==================== 同源 OG / HOG ====================
+const ogGroups = ref<OrthologOrthogroup[]>([])
+const ogLoading = ref(false)
+const ogError = ref('')
+const activeOgCode = ref('')
+
+async function loadOrthogroups() {
+  const gene = queryGeneId.value
+  ogGroups.value = []
+  ogError.value = ''
+  if (!gene) return
+  ogLoading.value = true
+  try {
+    // OrthoFinder 只认带转录本后缀的蛋白 ID，未命中时自动补 `.1` 再试
+    const resolved = await resolveOrthoGeneId(gene)
+    const res = await getOrthologByGene(resolved)
+    if (res.found && res.orthogroups.length) {
+      ogGroups.value = res.orthogroups
+      activeOgCode.value = res.orthogroups[0].og_code
+    } else {
+      ogError.value = 'No orthogroup found for this gene.'
+    }
+  } catch (e: any) {
+    ogError.value = e?.message || 'Failed to load orthogroup data.'
+  } finally {
+    ogLoading.value = false
+  }
+}
+
+/** 基因数据就绪后加载共线性与同源模块 */
+async function initGeneModules() {
+  if (!result.value) return
+  if (!syntenyPairs.value.length) await loadSyntenyPairs()
+  if (syntenyMode.value === 'inter' && !syntenyTarget.value) {
+    syntenyTarget.value = interTargetOptions.value[0] || ''
+  }
+  await Promise.all([loadSynteny(), loadOrthogroups()])
+}
+
+watch(result, (val) => {
+  if (val) initGeneModules()
+})
 
 // 计算是否有序列信息
 const has_sequences = computed(() => {
@@ -1201,8 +1451,9 @@ const fetchGeneData = async (db_id: string) => {
           // v1 统一入口：mode=detail 返回基因详情
           mode: 'detail',
         }) as any
-        // v1 把详情放在 data.detail，旧代码读 results 字段，这里对齐字段名
-        if (response && response.detail && response.results === undefined) {
+        // v1 把详情放在 data.detail，旧代码读 results 字段，这里对齐字段名。
+        // 注意：v1 同时返回 results（命中列表），mode=detail 时详情以 detail 为准。
+        if (response && response.detail) {
           response.results = response.detail
         }
         console.log('response 对象:', response)
@@ -1618,5 +1869,24 @@ onMounted(() => {
 .table-info {
   font-size: 14px;
   color: #666;
+}
+
+/* 共线性 / 同源标签页 */
+.synteny-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.synteny-target-select {
+  width: 220px;
+}
+
+.synteny-content,
+.orthogroup-content {
+  min-height: 320px;
+  max-height: 640px;
+  overflow: auto;
 }
 </style>

@@ -5,7 +5,7 @@
 
     <el-row :gutter="20">
       <!-- 左侧：输入与参数 -->
-      <el-col :span="8">
+      <el-col :span="7">
         <el-card class="mb-4">
           <template #header>
             <div class="card-header">
@@ -241,7 +241,7 @@
       </el-col>
 
       <!-- 右侧：结果 -->
-      <el-col :span="16">
+      <el-col :span="17">
         <el-card class="mb-4 result-card">
           <template #header>
             <div class="card-header result-header">
@@ -697,12 +697,8 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.container {
-  max-width: 1500px;
-  margin: 0 auto;
-  padding: 0 20px;
-}
-
+/* 铺满页面：全局 .container 已限制 100% 宽度 */
+/* 容器宽度移除（全局 .container 已覆盖） */
 .mt-6 { margin-top: 2.5rem; }
 .mb-4 { margin-bottom: 1.5rem; }
 .mt-2 { margin-top: 0.75rem; }
@@ -789,7 +785,25 @@ onMounted(async () => {
   font-weight: 600;
 }
 
-.results-container { padding: 0; }
+/* 结果区铺满剩余页面高度 */
+.result-card {
+  min-height: calc(100vh - 220px);
+  display: flex;
+  flex-direction: column;
+}
+
+.result-card :deep(.el-card__body) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.results-container {
+  padding: 0;
+  flex: 1;
+  min-height: 0;
+}
 
 .native-panel {
   width: 100%;
@@ -828,6 +842,7 @@ onMounted(async () => {
   align-items: center;
   justify-content: center;
   padding: 80px 20px;
+  flex: 1;
   min-height: 300px;
   background-color: #f8f9fa;
   border-radius: 8px;

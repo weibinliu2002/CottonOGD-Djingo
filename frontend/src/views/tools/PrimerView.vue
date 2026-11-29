@@ -10,7 +10,7 @@
               <h3>{{ t('design_parameters') }}</h3>
             </div>
           </template>
-          <el-form @submit.prevent="designPrimers" label-width="180px">
+          <el-form @submit.prevent="designPrimers" label-width="130px">
             <!-- Sequence Input Method Selection -->
             <el-form-item :label="t('sequence_input_method')" class="form-item-spacing">
               
@@ -45,7 +45,7 @@
                       />
                     </el-form-item>
                   </el-col>
-                  <el-col :span="18">
+                  <el-col :span="24">
                     <el-form-item>
                       <el-select v-model="sequenceType" style="width: 100%">
                         <el-option value="mrna" label="mRNA" />
@@ -53,7 +53,7 @@
                       </el-select>
                     </el-form-item>
                   </el-col>
-                  <el-col :span="18">
+                  <el-col :span="24">
                     <el-form-item>
                       <el-button 
                         type="primary" 
@@ -65,7 +65,7 @@
                       </el-button>
                     </el-form-item>
                   </el-col>
-                  <el-col :span="18">
+                  <el-col :span="24">
                     <el-form-item>
                       <el-button 
                         type="info" 
@@ -297,7 +297,7 @@
       
       <!-- Results Display -->
       <el-col :span="16">
-        <el-card class="mb-6">
+        <el-card class="mb-6 result-card">
           <template #header>
             <div class="card-header">
               <h3>{{ t('design_results') }}</h3>
@@ -319,15 +319,15 @@
           <div v-else-if="designResults.length > 0" class="results-container">
             <div class="flex justify-between items-center mb-4">
               <h5 class="results-title">{{ t('primer_design_results') }}</h5>
-              <el-button 
-                type="success" 
-                icon="Download"
+              <el-button
+                type="success"
+                :icon="Download"
                 @click="downloadResults"
               >
                 {{ t('download_excel') }}
               </el-button>
             </div>
-            <el-table :data="designTableData" style="width: 100%" border size="medium">
+            <el-table :data="designTableData" style="width: 100%" border size="small">
               <el-table-column prop="oligos" :label="t('oligos')" width="140" />
               <!--<el-table-column prop="startPosition" :label="t('start_position')" width="140" />
               <el-table-column prop="length" :label="t('length')" width="100" />-->
@@ -348,7 +348,7 @@
       </el-col>
     </el-row>
     
-    <!-- 鍥炲埌椤堕儴 -->
+    <!-- 回到顶部 -->
     <el-backtop :right="40" :bottom="40" />
   </div>
 </template>
@@ -359,9 +359,8 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { usePrimerDesignStore } from '@/stores/modules/primer'
 import { useGenomeSelector } from '@/composables/features/useGenomeBrowser'
-import { Loading } from '@element-plus/icons-vue'
+import { Loading, Download } from '@element-plus/icons-vue'
 import httpInstance from '@/utils/http.js'
-import { treemapResquarify } from 'd3'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -730,11 +729,8 @@ const downloadResults = () => {
 </script>
 
 <style scoped>
-.container {
-  max-width: 1400px;
-  margin: 0 auto;
-  padding: 0 20px;
-}
+/* 铺满页面：全局 .container 已限制 100% 宽度 */
+/* 容器宽度移除（全局 .container 已覆盖） */
 
 .mt-6 {
   margin-top: 2.5rem;
@@ -773,8 +769,23 @@ const downloadResults = () => {
   min-height: 300px;
 }
 
+/* 结果区铺满剩余页面高度 */
+.result-card {
+  min-height: calc(100vh - 200px);
+  display: flex;
+  flex-direction: column;
+}
+
+.result-card :deep(.el-card__body) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .results-container {
   padding: 20px 0;
+  flex: 1;
 }
 
 .results-title {
@@ -790,6 +801,7 @@ const downloadResults = () => {
   align-items: center;
   justify-content: center;
   padding: 80px 20px;
+  flex: 1;
   min-height: 300px;
   background-color: #f8f9fa;
   border-radius: 8px;

@@ -197,7 +197,8 @@ const handleSubmit = async () => {
 </script>
 
 <style scoped>
-.container { max-width: 1200px; margin: 0 auto; padding: 0 15px; }
+/* 铺满页面：全局 .container 已限制 100% 宽度 */
+/* 容器宽度移除（全局 .container 已覆盖） */
 .mt-4 { margin-top: 1.5rem; }
 .mb-4 { margin-bottom: 1.5rem; }
 .mt-3 { margin-top: 1rem; }

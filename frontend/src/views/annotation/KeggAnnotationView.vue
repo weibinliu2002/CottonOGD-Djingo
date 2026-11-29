@@ -138,10 +138,8 @@ const submitForm = async () => {
 </script>
 
 <style scoped>
-.container {
-  max-width: 900px;
-  margin: 0 auto;
-}
+/* 铺满页面：全局 .container 已限制 100% 宽度 */
+/* 容器宽度移除（全局 .container 已覆盖） */
 
 .mt-4 {
   margin-top: 1.5rem;

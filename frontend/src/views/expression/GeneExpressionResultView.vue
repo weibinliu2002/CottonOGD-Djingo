@@ -68,71 +68,55 @@
 
                 <el-card class="mb-4">
           <template #header>
-            <div class="d-flex justify-content-between align-items-center">
+            <div class="card-header">
               <span>{{ t('expression_level_visualization') }}</span>
-              <div>
-                <el-button type="primary" size="small" @click="renderHeatmap">
-                  <el-icon><Refresh /></el-icon> {{ t('regenerate') }}
-                </el-button>
-                <el-button type="primary" size="small" @click="downloadHeatmap" :disabled="!hasHeatmapData">
-                  <el-icon><Download /></el-icon> {{ t('download_image') }}
-                </el-button>
-              </div>
             </div>
           </template>
 
-          <el-collapse class="heatmap-controls mb-3" v-model="activeCollapseItems">
-            <el-collapse-item :title="t('heatmap_settings')" name="1">
-              <el-form :model="heatmapConfig" label-position="left" label-width="140px" size="small">
-                <el-row :gutter="20">
-                  <el-col :span="8">
-                    <el-form-item :label="t('low_color')">
-                      <el-color-picker v-model="heatmapConfig.lowColor" />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :span="8">
-                    <el-form-item :label="t('mid_color')">
-                      <el-color-picker v-model="heatmapConfig.midColor" />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :span="8">
-                    <el-form-item :label="t('high_color')">
-                      <el-color-picker v-model="heatmapConfig.highColor" />
-                    </el-form-item>
-                  </el-col>
-                </el-row>
-                <el-row :gutter="20">
-                  <el-col :span="12">
-                    <el-form-item :label="t('font_size')">
-                      <el-slider v-model="heatmapConfig.fontSize" :min="8" :max="24" :step="1" show-stops />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :span="6">
-                    <el-form-item :label="t('use_log2')">
-                      <el-switch v-model="heatmapConfig.useLog2" />
-                    </el-form-item>
-                  </el-col>
-                  <el-col :span="6">
-                    <el-form-item label="Show Values">
-                      <el-switch v-model="heatmapConfig.showValues" />
-                    </el-form-item>
-                  </el-col>
-                </el-row>
-                <el-row :gutter="20" v-if="heatmapConfig.useLog2 && heatmapConfig.showValues">
-                  <el-col :span="12">
-                    <el-form-item label="Value Type">
-                      <el-select v-model="heatmapConfig.valueType" class="w-full">
-                        <el-option label="Original FPKM" value="original" />
-                        <el-option label="Log2(FPKM+1)" value="log2" />
-                      </el-select>
-                    </el-form-item>
-                  </el-col>
-                </el-row>
-              </el-form>
-            </el-collapse-item>
-          </el-collapse>
+          <!-- 图表控制栏：设置项与操作按钮横向排列，始终可见 -->
+          <div class="heatmap-toolbar">
+            <div class="heatmap-toolbar__group">
+              <span class="heatmap-toolbar__label">{{ t('low_color') }}</span>
+              <el-color-picker v-model="heatmapConfig.lowColor" size="small" />
+            </div>
+            <div class="heatmap-toolbar__group">
+              <span class="heatmap-toolbar__label">{{ t('mid_color') }}</span>
+              <el-color-picker v-model="heatmapConfig.midColor" size="small" />
+            </div>
+            <div class="heatmap-toolbar__group">
+              <span class="heatmap-toolbar__label">{{ t('high_color') }}</span>
+              <el-color-picker v-model="heatmapConfig.highColor" size="small" />
+            </div>
+            <div class="heatmap-toolbar__group heatmap-toolbar__group--slider">
+              <span class="heatmap-toolbar__label">{{ t('font_size') }}</span>
+              <el-slider v-model="heatmapConfig.fontSize" :min="8" :max="24" :step="1" show-stops class="font-slider" />
+            </div>
+            <div class="heatmap-toolbar__group">
+              <span class="heatmap-toolbar__label">{{ t('use_log2') }}</span>
+              <el-switch v-model="heatmapConfig.useLog2" />
+            </div>
+            <div class="heatmap-toolbar__group">
+              <span class="heatmap-toolbar__label">Show Values</span>
+              <el-switch v-model="heatmapConfig.showValues" />
+            </div>
+            <div v-if="heatmapConfig.useLog2 && heatmapConfig.showValues" class="heatmap-toolbar__group">
+              <span class="heatmap-toolbar__label">Value Type</span>
+              <el-select v-model="heatmapConfig.valueType" size="small" class="value-type-select">
+                <el-option label="Original FPKM" value="original" />
+                <el-option label="Log2(FPKM+1)" value="log2" />
+              </el-select>
+            </div>
+            <div class="heatmap-toolbar__actions">
+              <el-button type="primary" size="small" @click="renderHeatmap">
+                <el-icon><Refresh /></el-icon> {{ t('regenerate') }}
+              </el-button>
+              <el-button type="primary" size="small" @click="downloadHeatmap" :disabled="!hasHeatmapData">
+                <el-icon><Download /></el-icon> {{ t('download_image') }}
+              </el-button>
+            </div>
+          </div>
 
-          <div v-if="hasHeatmapData" class="heatmap-container mt-3">
+          <div v-if="hasHeatmapData" class="heatmap-container">
             <div ref="heatmapChartRef" class="heatmap-echarts" />
           </div>
           <div v-else-if="heatmapImage" class="heatmap-container mt-3" style="overflow:auto;width:100%;max-height:600px;border:1px solid #e4e7ed;border-radius:4px;">
@@ -201,9 +185,6 @@ const heatmapConfig = ref({
   showValues: false,
   valueType: 'original' as 'original' | 'log2',
 })
-
-// 折叠面板默认展开
-const activeCollapseItems = ref(['1'])
 
 // 从 store 获取响应式数据
 const results = computed(() => {
@@ -546,6 +527,60 @@ watch(hasHeatmapData, (v) => {
 .spinner-border {
   width: 3rem;
   height: 3rem;
+}
+
+/* 图表控制栏：横向排列，超宽自动换行 */
+.heatmap-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 22px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  background-color: #f8f9fa;
+  border: 1px solid #e9ecef;
+  border-radius: 8px;
+}
+
+.heatmap-toolbar__group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.heatmap-toolbar__group--slider {
+  min-width: 220px;
+  flex: 1 1 220px;
+  max-width: 360px;
+}
+
+.heatmap-toolbar__label {
+  font-size: 13px;
+  color: #495057;
+  white-space: nowrap;
+}
+
+.font-slider {
+  flex: 1;
+}
+
+.value-type-select {
+  width: 150px;
+}
+
+.heatmap-toolbar__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+@media (max-width: 768px) {
+  .heatmap-toolbar__actions {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 
 /* 热图容器样式 */
