@@ -185,7 +185,7 @@
                   KEGG annotation
                 </template>
               </el-tab-pane>
-              <el-tab-pane label="Annotations" name="annotations" v-if="Object.keys(annotations).length > 0">
+              <el-tab-pane label="Annotations" name="annotations" v-if="otherAnnotationRows.length > 0">
                 <template #label>
                   <span class="tab-icon">
                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -419,7 +419,7 @@
           </div>
         </div>
 
-        <!-- Orthogroup / HOG 内容 -->
+        <!-- Orthogroup / HOG 内容：按基因筛选，只展示该基因所属的一个 OG -->
         <div v-if="activeTab === 'orthogroup'" class="tab-content">
           <div class="orthogroup-content">
             <el-skeleton v-if="ogLoading" :rows="6" animated />
@@ -430,22 +430,15 @@
               :closable="false"
               show-icon
             />
-            <el-tabs v-else-if="ogGroups.length > 1" v-model="activeOgCode" type="card">
-              <el-tab-pane
-                v-for="group in ogGroups"
-                :key="group.og_code"
-                :label="group.og_code"
-                :name="group.og_code"
-              />
-            </el-tabs>
             <OrthogroupAnalysis
-              v-if="!ogLoading && !ogError && activeOgCode"
-              :og-code="activeOgCode"
+              v-else-if="ogGroup"
+              :og-code="ogGroup?.og_code"
               compact
+              :summary="ogGroup"
             />
             <el-empty
-              v-if="!ogLoading && !ogError && !activeOgCode"
-              description="No orthogroup data"
+              v-else-if="!ogLoading && !ogError"
+              description="No orthogroup data for this gene."
               :image-size="80"
             />
           </div>
@@ -573,7 +566,16 @@
                 <span v-else>{{ scope.row.annotation_id || '-' }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="annotation" label="Annotation" min-width="420" show-overflow-tooltip />
+            <el-table-column prop="annotation" label="Annotation" min-width="420" show-overflow-tooltip>
+              <template #default="scope">
+                <template v-if="scope.row.dict_name || scope.row.dict_description">
+                  <span v-if="scope.row.dict_name" class="dict-name">{{ scope.row.dict_name }}</span>
+                  <span v-if="scope.row.dict_description" class="dict-desc">{{ scope.row.dict_description }}</span>
+                  <span v-if="scope.row.annotation && scope.row.annotation !== scope.row.annotation_id" class="dict-raw">{{ scope.row.annotation }}</span>
+                </template>
+                <span v-else>{{ scope.row.annotation || '-' }}</span>
+              </template>
+            </el-table-column>
             <template #empty>
               <span class="text-muted">No matching annotations.</span>
             </template>
@@ -610,6 +612,8 @@ import OrthogroupAnalysis from '@/components/data-display/OrthogroupAnalysis.vue
 import { buildMicroLayout } from '@/components/genome/microSynteny'
 import {
   getMicrosynteny,
+  getDictionaryEntries,
+  mapDictionarySource,
   getSyntenyPairs,
   getOrthologByGene,
   resolveOrthoGeneId,
@@ -639,6 +643,9 @@ interface Annotation {
   kegg_id?: string
   kegg_type?: string
   kegg_description?: string
+  /** 注释字典（SQLite 索引）补全的名称/描述 */
+  dict_name?: string
+  dict_description?: string
 }
 
 interface GffItem {
@@ -775,6 +782,9 @@ const ogGroups = ref<OrthologOrthogroup[]>([])
 const ogLoading = ref(false)
 const ogError = ref('')
 const activeOgCode = ref('')
+
+/** 按基因筛选：一个基因只属于一个 OG，只展示它所属的那一个 OG */
+const ogGroup = computed<OrthologOrthogroup | null>(() => ogGroups.value[0] ?? null)
 
 async function loadOrthogroups() {
   const gene = queryGeneId.value
@@ -947,8 +957,8 @@ const downloadForm = ref({
 // 计算属性
 const parsedGoAnnotations = computed(() => {
   const goAnnotations = result.value?.gene_go_result || []
-  const parsed: { type: string; term: string; id: string }[] = []
-  
+  const parsed: { type: string; term: string; id: string; description: string }[] = []
+
   goAnnotations.forEach((item: any) => {
     if (item && item.go_id) {
       // 如果有完整的GO信息，使用完整信息
@@ -956,40 +966,46 @@ const parsedGoAnnotations = computed(() => {
         parsed.push({
           type: item.namespace,
           term: item.name,
-          id: item.go_id
+          id: item.go_id,
+          description: item.description || ''
         })
       } else {
         // 如果只有go_id，只显示GO ID
         parsed.push({
           type: 'GO',
           term: 'Click to view details',
-          id: item.go_id
+          id: item.go_id,
+          description: ''
         })
       }
     }
   })
-  
+
   return parsed
 })
 
 // 解析KEGG注释数据
 const parsedKeggAnnotations = computed(() => {
   const keggAnnotations = result.value?.gene_kegg_result || []
-  const parsed: { id: string; description: string }[] = []
-  
+  const parsed: { id: string; description: string; name: string; ec: string }[] = []
+
   keggAnnotations.forEach((item: any) => {
     if (item && item.kegg_id) {
       // 如果有完整的KEGG信息，使用完整信息
       if (item.description) {
         parsed.push({
           id: item.kegg_id,
-          description: item.description
+          description: item.description,
+          name: item.name || '',
+          ec: item.ec_number || ''
         })
       } else {
         // 如果只有kegg_id，只显示KEGG ID
         parsed.push({
           id: item.kegg_id,
-          description: 'Click to view details'
+          description: 'Click to view details',
+          name: item.name || '',
+          ec: item.ec_number || ''
         })
       }
     }
@@ -1027,6 +1043,55 @@ const deduplicatedKeggAnnotations = computed(() => {
     return true
   })
 })
+
+// 注释表格：筛选与统一行结构
+const goFilter = ref('')
+const keggFilter = ref('')
+const otherFilter = ref('')
+
+function filterAnnotationRows<T extends Record<string, any>>(rows: T[], keyword: string): T[] {
+  const q = keyword.trim().toLowerCase()
+  if (!q) return rows
+  return rows.filter(row =>
+    Object.values(row).some(value => typeof value === 'string' && value.toLowerCase().includes(q))
+  )
+}
+
+const goNamespaceMeta: Record<string, { label: string; tag: 'primary' | 'success' | 'warning' | 'info' }> = {
+  molecular_function: { label: 'Molecular Function', tag: 'primary' },
+  biological_process: { label: 'Biological Process', tag: 'success' },
+  cellular_component: { label: 'Cellular Component', tag: 'warning' },
+}
+
+const goAnnotationRows = computed(() =>
+  deduplicatedGoAnnotations.value.map(item => {
+    const meta = goNamespaceMeta[item.type] || { label: item.type || 'GO term', tag: 'info' as const }
+    return { ...item, namespaceLabel: meta.label, tag: meta.tag }
+  })
+)
+
+const filteredGoAnnotationRows = computed(() => filterAnnotationRows(goAnnotationRows.value, goFilter.value))
+const filteredKeggAnnotationRows = computed(() => filterAnnotationRows(deduplicatedKeggAnnotations.value, keggFilter.value))
+
+// 除 GO / KEGG 外的其他注释（合并成一张表，避免多张表堆叠）
+const otherAnnotationRows = computed(() => {
+  const rows: any[] = []
+  Object.entries(annotations.value).forEach(([sourceType, list]) => {
+    if (sourceType === 'GO_annotation' || sourceType === 'KEGG_annotation') return
+    ;(list || []).forEach(item => rows.push({ ...item, sourceType }))
+  })
+  return rows
+})
+
+const filteredOtherAnnotationRows = computed(() => filterAnnotationRows(otherAnnotationRows.value, otherFilter.value))
+
+function annotationTagType(sourceType: string): 'primary' | 'success' | 'warning' | 'info' {
+  const key = sourceType.toLowerCase()
+  if (key.includes('uniprot')) return 'primary'
+  if (key.includes('interpro') || key.includes('pfam')) return 'success'
+  if (key.includes('eggnog') || key.includes('kegg')) return 'warning'
+  return 'info'
+}
 
 // 格式化GO类型名称
 const formatGoType = (type: string) => {
@@ -1332,8 +1397,22 @@ const processAnnotations = (geneidResult: any[]) => {
           } else if (parsedAnnotation.protein_name) {
             annotationText = parsedAnnotation.protein_name
           } else {
-            // 否则显示格式化的JSON
-            annotationText = JSON.stringify(parsedAnnotation, null, 2)
+            // 没有 description/protein_name 时，把有值的字段压成单行文本，
+            // 跳过与 ID 列重复或纯技术性的字段，避免表格里出现大段 JSON。
+            const skipKeys = new Set(['id', 'annotation_id', 'accession', 'other_info'])
+            const parts = Object.entries(parsedAnnotation)
+              .filter(([key, value]) => !skipKeys.has(key) && value !== null && value !== '' && value !== undefined)
+              .map(([key, value]) => `${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`)
+
+            const otherInfo = parsedAnnotation.other_info
+            if (otherInfo && typeof otherInfo === 'object') {
+              const infoParts = Object.entries(otherInfo)
+                .filter(([key, value]) => key !== 'extra' && value !== null && value !== '' && value !== undefined)
+                .map(([key, value]) => `${key}: ${value}`)
+              if (infoParts.length) parts.push(infoParts.join(', '))
+            }
+
+            annotationText = parts.join('; ') || extractedAnnotationId || item.source?.description || ''
           }
         }
       }
@@ -1390,6 +1469,45 @@ const processAnnotations = (geneidResult: any[]) => {
   annotations.value = newAnnotations
 }
 
+/**
+ * 注释字典补全：按来源批量查询 SQLite 注释描述索引，
+ * 把字典里的 name/description 写回注释行（索引未就绪时后端返回 missing，静默保留原显示）。
+ */
+const enrichAnnotations = async () => {
+  // 按字典来源收集 accession（来源 -> {row, accession}）
+  const bySource: Record<string, { rows: Annotation[]; accessions: string[] }> = {}
+  Object.entries(annotations.value).forEach(([sourceType, list]) => {
+    if (sourceType === 'GO_annotation' || sourceType === 'KEGG_annotation') return
+    const dictSource = mapDictionarySource(sourceType)
+    if (!dictSource) return
+    const bucket = bySource[dictSource] || (bySource[dictSource] = { rows: [], accessions: [] })
+    ;(list || []).forEach(row => {
+      const acc = row.annotation_id
+      if (acc) {
+        bucket.rows.push(row)
+        bucket.accessions.push(acc)
+      }
+    })
+  })
+
+  await Promise.all(Object.entries(bySource).map(async ([dictSource, bucket]) => {
+    // 去重，控制单次请求规模
+    const unique = Array.from(new Set(bucket.accessions))
+    if (!unique.length) return
+    const res = await getDictionaryEntries({ source: dictSource, accessions: unique })
+    const payload = 'data' in res && res.data ? res.data : (res as unknown as typeof res extends { data: infer D } ? D : never)
+    const entryMap = new Map<string, DictionaryEntry>()
+    ;(payload?.results || []).forEach(e => entryMap.set(e.accession, e))
+    bucket.rows.forEach(row => {
+      const entry = entryMap.get(row.annotation_id || '')
+      if (entry) {
+        row.dict_name = entry.name || ''
+        row.dict_description = entry.description || ''
+      }
+    })
+  }))
+}
+
 const fetchGeneData = async (db_id: string) => {
   const loadingTimeout = setTimeout(() => {
     isLoading.value = true
@@ -1418,6 +1536,8 @@ const fetchGeneData = async (db_id: string) => {
       } else {
         processAnnotations([])
       }
+      // 字典补全注释 name/description（失败静默保留原显示）
+      enrichAnnotations()
       
       jbrowse_url.value = navigationData.results.jbrowse_url || ''
       gffData.value = navigationData.results.gff_data || []
@@ -1512,6 +1632,9 @@ const fetchGeneData = async (db_id: string) => {
             }
             annotations.value.KEGG_annotation = [...annotations.value.KEGG_annotation, ...keggAnnotations]
           }
+
+          // 字典补全注释 name/description（失败静默保留原显示）
+          enrichAnnotations()
 
           jbrowse_url.value = parsedResult.jbrowse_url || ''
         } else {
@@ -1846,6 +1969,53 @@ onMounted(() => {
 
 .tab-content {
   padding: 16px 0;
+}
+
+/* 注释表格工具栏：统一各注释标签页的表头布局 */
+.annotation-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.annotation-count {
+  font-size: 13px;
+  color: #6c757d;
+}
+
+.annotation-search {
+  width: 280px;
+}
+
+/* 注释字典补全的字段展示 */
+.dict-name {
+  display: block;
+  font-weight: 600;
+  color: #303133;
+}
+
+.dict-desc {
+  display: block;
+  color: #606266;
+}
+
+.dict-raw {
+  display: block;
+  font-size: 12px;
+  color: #909399;
+}
+
+@media (max-width: 768px) {
+  .annotation-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .annotation-search {
+    width: 100%;
+  }
 }
 
 .jbrowse-container {

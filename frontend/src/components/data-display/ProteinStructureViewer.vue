@@ -186,6 +186,39 @@ function getSelectionObject(): any {
   return {}
 }
 
+/**
+ * 应用样式：命中 chain 时只显示该链，其余链隐藏，
+ * 避免整条 PDB 的所有链叠在一起看不出分离效果。
+ */
+function hasTargetChain(): boolean {
+  if (!viewer || !props.chain) return false
+  return viewer.selectedAtoms(getSelectionObject()).length > 0
+}
+
+function applyStyles() {
+  if (!viewer) return
+  const styleObj = buildStyleObject()
+  if (hasTargetChain()) {
+    viewer.setStyle({}, { hidden: true })
+    viewer.setStyle(getSelectionObject(), styleObj)
+  } else {
+    // 未指定 chain 或该 PDB 中不存在该链时，回退为显示全部链
+    viewer.setStyle({}, styleObj)
+  }
+  viewer.render()
+}
+
+/** 缩放到当前链（没有 chain 时缩放到整个结构） */
+function zoomToSelection() {
+  if (!viewer) return
+  if (hasTargetChain()) {
+    viewer.zoomTo(getSelectionObject())
+  } else {
+    viewer.zoomTo()
+  }
+  viewer.render()
+}
+
 /** 初始化 viewer 并加载 PDB */
 async function initViewer() {
   if (!viewerEl.value || !props.pdbId) return
@@ -218,12 +251,9 @@ async function initViewer() {
     // 添加模型
     viewer.addModel(pdbData, 'pdb')
 
-    // 应用样式到所有原子
-    const styleObj = buildStyleObject()
-    viewer.setStyle({}, styleObj)
-
-    viewer.zoomTo()
-    viewer.render()
+    // 应用样式（命中链时只显示该链）
+    applyStyles()
+    zoomToSelection()
 
     // 更新信息
     pdbInfo.value = props.hitInfo || { pdb_id: props.pdbId, chain: props.chain }
@@ -239,17 +269,13 @@ async function initViewer() {
 function updateStyle() {
   console.log('updateStyle called:', currentStyle.value, currentColorScheme.value)
   if (!viewer) return
-  const styleObj = buildStyleObject()
-  // 清除旧样式，应用新样式到所有原子
-  viewer.setStyle({}, styleObj)
-  viewer.render()
+  applyStyles()
 }
 
 /** 重置视图 */
 function resetView() {
   if (!viewer) return
-  viewer.zoomTo()
-  viewer.render()
+  zoomToSelection()
 }
 
 /** 切换旋转 */
@@ -289,9 +315,8 @@ watch(() => props.pdbId, (newId) => {
 
 watch(() => props.chain, () => {
   if (viewer && props.pdbId) {
-    updateStyle()
-    viewer.zoomTo()
-    viewer.render()
+    applyStyles()
+    zoomToSelection()
   }
 })
 

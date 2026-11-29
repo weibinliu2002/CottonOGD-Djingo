@@ -1458,6 +1458,65 @@ export async function getOrthogroupMsa(ogCode: string): Promise<string> {
   }
 }
 
+// ==================== 十七、注释字典（SQLite 注释描述索引，补全注释 name/description） ====================
+// 后端 /CottonOGD_api/api/v1/annotations/dictionary/many/ 直接读注释描述索引（SQLite dictionary 表），
+// 用于基因详情页注释表格补充 name/description：后端 gene_annotation 在当前索引未就绪时只返回 id，
+// 此处由前端显式调用字典接口，索引就绪后即可展示具体信息（index 未就绪时后端返回 missing，前端静默保留原显示）。
+
+/** 注释字典条目（SQLite dictionary 表字段） */
+export interface DictionaryEntry {
+  id?: string
+  accession: string
+  name?: string | null
+  description?: string | null
+  category?: string | null
+  metadata?: Record<string, unknown>
+}
+
+/** 注释字典批量查询响应 */
+export interface FetchDictionaryEntriesResult {
+  source: string
+  version: string
+  results: DictionaryEntry[]
+  missing: string[]
+  found: boolean
+}
+
+/** 字典 source 映射：注释表里常见的来源名 -> DICT_SOURCES 合法值 */
+export function mapDictionarySource(source: string): string | null {
+  const key = source?.toLowerCase()
+  if (!key) return null
+  if (key.includes('uniprot')) return 'uniprot'
+  if (key.includes('interpro')) return 'interproscan'
+  if (key.includes('eggnog')) return 'eggnog'
+  return null
+}
+
+/**
+ * 查询注释字典详情（批量，按 source 缓存避免重复请求）。
+ * 接口就绪后无需改调用方；索引未就绪时后端返回 missing，调用方静默保留原显示。
+ */
+export async function getDictionaryEntries(payload: {
+  source: string
+  accessions: string[]
+}): Promise<FetchDictionaryEntriesResult | ApiResult<FetchDictionaryEntriesResult>> {
+  try {
+    const res = await httpInstance.post(
+      '/CottonOGD_api/api/v1/annotations/dictionary/many/',
+      { source: payload.source, accessions: payload.accessions },
+    )
+    return ok(res as unknown as FetchDictionaryEntriesResult)
+  } catch (e) {
+    return fail<FetchDictionaryEntriesResult>(toMessage(e), {
+      source: payload.source,
+      version: '',
+      results: [],
+      missing: payload.accessions,
+      found: false,
+    })
+  }
+}
+
 // ==================== 十七、比较基因组学扩展接口（v1.1 交接文档 C.9–C.15） ====================
 // 按 docs/COMPARATIVE_ANALYSIS_API_HANDOFF.md（v1，2026-11-21）实现；
 // 响应经 http.js 拦截器解包后为裸业务 JSON（外层信封 {code,message,data} 已剥除）。

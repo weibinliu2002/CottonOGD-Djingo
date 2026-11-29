@@ -11,7 +11,7 @@ COMMIT_MSG="Auto commit on $(date '+%Y-%m-%d %H:%M:%S')"
 git commit -m "$COMMIT_MSG"
 
 # 推送到GitHub
-git push origin development
+git push origin product
 
 # 输出执行结果
 echo "Auto commit completed at $(date '+%Y-%m-%d %H:%M:%S')"
