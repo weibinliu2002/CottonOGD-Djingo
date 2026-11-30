@@ -41,6 +41,27 @@ ANNOTATION_INDEX_DIR = os.environ.get(
     os.path.join(BASE_DIR, 'data', 'annotation_db', 'index'))
 
 # =============================================================================
+# eggNOG-mapper / InterProScan 功能注释（文件路径只在后端配置；解析后不落文件路径）
+# =============================================================================
+# WorkFile 结果根目录（WorkFile/results/genome/<物种>/annotation/<来源>/...）
+# 路径含文件与版本，解析脚本只读取，不把路径写入数据库。
+FUNCTIONAL_ANNOTATION_ROOT = os.environ.get(
+    'FUNCTIONAL_ANNOTATION_ROOT',
+    os.path.join(BASE_DIR.parent, 'WorkFile', 'results', 'genome')
+)
+# emapper.annotations / inspr6.tsv / inspr6.xml 实际产出的目录（通常位于
+# WorkFile/debug/<来源>/<物种>/...；解析脚本只读取，不把路径写入数据库）。
+FUNCTIONAL_ANNOTATION_DEBUG_DIR = os.environ.get(
+    'FUNCTIONAL_ANNOTATION_DEBUG_DIR',
+    os.path.join(BASE_DIR.parent, 'WorkFile', 'debug')
+)
+# emapper.annotations / inspr6.tsv / inspr6.xml 所在目录（每个物种一个目录）
+FUNCTIONAL_ANNOTATION_OUTPUT_DIR = os.environ.get(
+    'FUNCTIONAL_ANNOTATION_OUTPUT_DIR',
+    FUNCTIONAL_ANNOTATION_ROOT
+)
+
+# =============================================================================
 # 环境变量加载（django-environ）
 # 优先级：系统环境变量 > .env 文件
 # .env 文件不提交到 git，仅作本地开发默认值

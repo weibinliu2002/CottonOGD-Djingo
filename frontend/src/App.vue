@@ -10,7 +10,7 @@
               <img src="@/assets/images/favicon.png" alt="CottonOGD Logo" class="logo">
             </div>
             <div class="brand-text">
-              <h1 class="brand-title">iCotton</h1>
+              <h1 class="brand-title">GossypiumOmics</h1>
               <!--<p class="brand-subtitle">Cotton Mutation Genome Database</p>-->
             </div>
           </div>
@@ -82,6 +82,8 @@
               <ul class="dropdown-menu">
                 <li><router-link class="dropdown-item" to="/annotation/go">{{ t('go_annotation') }}</router-link></li>
                 <li><router-link class="dropdown-item" to="/annotation/kegg">{{ t('kegg_annotation') }}</router-link></li>
+                <li><router-link class="dropdown-item" to="/annotation/eggnog">{{ t('eggnog_annotation') }}</router-link></li>
+                <li><router-link class="dropdown-item" to="/annotation/interproscan">{{ t('interproscan_annotation') }}</router-link></li>
                 <li><router-link class="dropdown-item" to="/enrichment/go">{{ t('go_enrichment') }}</router-link></li>
                 <li><router-link class="dropdown-item" to="/enrichment/kegg">{{ t('kegg_enrichment') }}</router-link></li>
                 <li><router-link class="dropdown-item" to="/visualization/ppi">{{ t('ppi') }}</router-link></li>

@@ -138,6 +138,7 @@ eggnog 新布局注意：`eggnog.emapper.annotations` 为**全局合并单文件
 | `annotation_build_index` 构建时清空整个版本目录 → 单来源构建误删其他来源字典 | 只删除本次来源对应的 sqlite 文件 |
 | eggNOG 提取把 `#query` 表头行当数据写进字典 | 提取时跳过首列为 `#query`/`query` 的行 |
 | Django 命令内置 `--version` action 与业务 `--version` 冲突 | 三个命令用自定义 `create_parser` 移除内置 action |
+| 构建后字典 name/description 为空（uniprot/interproscan/eggnog 快照全空） | 提取脚本改为从源回填字段：uniprot 从 sprot FASTA（`sp|ACC|ENTRYNAME+desc`，`|` 分隔三段）回填（25,886 条 100% 补全）；interproscan name 缺失用 IPR 描述回填、IPR 描述也缺失时 description 回退用 name；另新增 `scripts/import/interproscan_member_names.py` 解析成员库本地名称（CDD cddid.tbl、SMART smart.HMMs、PRINTS prints.kdat、PIRSR sr_uru.json+PIRSF/pirsf.dat+interpro entries.json 链接回填），把成员库可覆盖的空值全部补进 interproscan.json 后重建（双空 3,619→786）。曾尝试从 UnifyFire output.xml 回填，但其对未整合签名输出的 name 就是 accession 本身（自命名，零信息量），已在脚本加守卫剔除并回退这 20 条。2026-11-30 起经官方源补全：新增 `scripts/import/online_fill_gaps.py`（PTHR 走 EBI PANTHER API `interpro/api/entry/panther/<acc>/`，G3DSA 走 EBI CATH-Gene3D API `interpro/api/entry/cathgene3d/<acc>/`，均返回 null 时回退本地 entries.json 的 SF 子条目 description 派生；PIRSR 修复 pirsf.dat 的 `child:` 头行兼容后由成员库解析覆盖）。补全后 interproscan 双空 786→193（= 144 G3DSA + 49 PTHR），剩余 193 条经穷尽核查：本地 tsv/jsonl/output.xml/entries.json、gene3d_main.hmm、EBI 官方 API 均无名称（G3DSA 条目 tsv name='-'、ipr='-'，EBI 返回 name=null；本地 G3DSA/PTHR 父条目 name/desc 多为 null，gene3d_main.hmm NAME 行是模型 ID 非 G3DSA 编码），属源固有缺口。eggnog 缺失用 `eggnog.db` 的 `og.description` 补全（key 用去 `@` 前缀的 OG code；双空去重后仅 1,919 OG，源固有）。三字典均已重建并合并 manifest/build_report |
 
 ## 6. 待办（按优先级，当前状态 2026-11-27）
 

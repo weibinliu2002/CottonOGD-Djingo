@@ -2437,3 +2437,75 @@ export async function convertGeneIds(
     })
   }
 }
+
+// ==================== 十五、eggNOG / InterProScan 功能注释 ====================
+
+/** eggNOG 注释查询（按 protein_id / query） */
+export async function getEggnogAnnotation(params: {
+  protein_id?: string
+  query?: string
+}): Promise<ApiResult<Record<string, unknown>>> {
+  try {
+    const res = await httpInstance.get('/CottonOGD_api/api/v1/annotations/eggnog/', { params })
+    return ok((res ?? {}) as unknown as unknown as Record<string, unknown>)
+  } catch (e) {
+    return fail<Record<string, unknown>>(toMessage(e), {})
+  }
+}
+
+/** eggNOG 批量查询（POST：{ protein_id: [...] }） */
+export async function postEggnogAnnotation(proteinIds: string[]): Promise<ApiResult<Record<string, unknown>>> {
+  try {
+    const res = await httpInstance.post('/CottonOGD_api/api/v1/annotations/eggnog/', { protein_id: proteinIds })
+    return ok((res ?? {}) as unknown as unknown as Record<string, unknown>)
+  } catch (e) {
+    return fail<Record<string, unknown>>(toMessage(e), {})
+  }
+}
+
+/** InterProScan 蛋白基础信息 */
+export async function getInterproscanProtein(params: {
+  protein_id: string
+}): Promise<ApiResult<Record<string, unknown>>> {
+  try {
+    const res = await httpInstance.get('/CottonOGD_api/api/v1/annotations/interproscan/protein/', { params })
+    return ok((res ?? {}) as unknown as unknown as Record<string, unknown>)
+  } catch (e) {
+    return fail<Record<string, unknown>>(toMessage(e), {})
+  }
+}
+
+/** InterProScan 匹配列表（分页+按来源过滤） */
+export async function getInterproscanMatches(params: {
+  protein_id: string
+  analysis?: string
+  limit?: number
+  offset?: number
+}): Promise<ApiResult<Record<string, unknown>>> {
+  try {
+    const res = await httpInstance.get('/CottonOGD_api/api/v1/annotations/interproscan/matches/', { params })
+    return ok((res ?? {}) as unknown as unknown as Record<string, unknown>)
+  } catch (e) {
+    return fail<Record<string, unknown>>(toMessage(e), {})
+  }
+}
+
+/** InterProScan 分析来源清单（17 种 + 分类） */
+export async function getInterproscanAnalyses(): Promise<ApiResult<Record<string, unknown>>> {
+  try {
+    const res = await httpInstance.get('/CottonOGD_api/api/v1/annotations/functional/analyses/')
+    return ok((res ?? {}) as unknown as unknown as Record<string, unknown>)
+  } catch (e) {
+    return fail<Record<string, unknown>>(toMessage(e), {})
+  }
+}
+
+/** 功能注释整体状态 */
+export async function getFunctionalStatus(): Promise<ApiResult<Record<string, unknown>>> {
+  try {
+    const res = await httpInstance.get('/CottonOGD_api/api/v1/annotations/functional/status/')
+    return ok((res ?? {}) as unknown as unknown as Record<string, unknown>)
+  } catch (e) {
+    return fail<Record<string, unknown>>(toMessage(e), {})
+  }
+}

@@ -27,6 +27,8 @@ const GoAnnotationView = () => import('@/views/annotation/GoAnnotationView.vue')
 const GoAnnotationResultView = () => import('@/views/annotation/GoAnnotationResultView.vue')
 const KeggAnnotationView = () => import('@/views/annotation/KeggAnnotationView.vue')
 const KeggAnnotationResultView = () => import('@/views/annotation/KeggAnnotationResultView.vue')
+const EggNogAnnotationView = () => import('@/views/annotation/EggNogAnnotationView.vue')
+const InterproscanAnnotationView = () => import('@/views/annotation/InterproscanAnnotationView.vue')
 
 // Enrichment module
 const GoEnrichmentView = () => import('@/views/enrichment/GoEnrichmentView.vue')
@@ -301,6 +303,16 @@ const routes = [
     path: '/annotation/kegg/results',
     name: 'KeggAnnotationResults',
     component: KeggAnnotationResultView
+  },
+  {
+    path: '/annotation/eggnog',
+    name: 'EggNogAnnotation',
+    component: EggNogAnnotationView
+  },
+  {
+    path: '/annotation/interproscan',
+    name: 'InterproscanAnnotation',
+    component: InterproscanAnnotationView
   },
 
   // Legacy annotation routes (redirects)

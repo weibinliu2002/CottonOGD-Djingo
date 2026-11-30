@@ -3,12 +3,13 @@
 - GO/KEGG 注释与富集（四端点同构）
 - 注释字典查询：lookup_one / lookup_many（统一 SQLite 字典查询）
 - iTAK 分类：直接 MySQL 查询（不经过 SQLite）
+- eggNOG-mapper / InterProScan 功能注释：蛋白级查询、来源过滤、分页、整体状态
 """
 from rest_framework.decorators import api_view
 
 from CottonOGD.common.errors import InvalidValueError, ValidationError
-from CottonOGD.common.response import ok, v1_api
-from CottonOGD.server.annotations import dictionary, go, kegg
+from CottonOGD.common.response import ok, paginated, v1_api
+from CottonOGD.server.annotations import dictionary, functional, go, kegg
 
 
 def _param(request, *names, default=''):
@@ -181,3 +182,101 @@ def _int_or_zero(value):
         return int(str(value or ''))
     except (TypeError, ValueError):
         return 0
+
+
+# =============================================================================
+# eggNOG-mapper / InterProScan 功能注释接口（蛋白 ID 定位，符合任务六）
+# =============================================================================
+@api_view(['GET', 'POST'])
+@v1_api
+def eggnog_annotation(request):
+    """单个蛋白（query/蛋白质 ID）的 eggNOG 注释（一蛋白一行，全部 21 列 + 拆分列表）。
+
+    GET ``?protein_id=xxx``（或 ``?query=xxx``）
+    POST ``{"protein_id": "xxx"}``
+    返回 {code:0, data:{protein_id, found, query, annotations:[...], empty_fields}}
+    无注释 found=False（数据缺失属正常状态，不报错）。
+    """
+    if request.method == 'POST':
+        raw = request.data.get('protein_id')
+        if raw in (None, ''):
+            raw = request.data.get('query')
+        if raw in (None, ''):
+            raise ValidationError('protein_id is required')
+        if isinstance(raw, list):
+            protein_ids = [str(x).strip() for x in raw if str(x).strip()]
+            if not protein_ids:
+                raise ValidationError('protein_id list is empty')
+            # 多蛋白：逐个查询并合并为结果列表（每个元素含 protein_id 字段）
+            merged = [functional.get_eggnog_annotation(pid)
+                      for pid in protein_ids]
+            return ok(merged)
+        protein_id = str(raw).strip()
+    else:
+        protein_id = _param(request, 'protein_id', 'query', default='')
+        if not protein_id:
+            raise ValidationError('protein_id or query is required')
+        protein_id = str(protein_id)
+    return ok(functional.get_eggnog_annotation(protein_id))
+
+
+@api_view(['GET', 'POST'])
+@v1_api
+def interproscan_protein(request):
+    """单个蛋白的 InterProScan 基础信息（蛋白级 MD5/长度/xref/版本等）。"""
+    if request.method == 'POST':
+        protein_id = request.data.get('protein_id')
+        if protein_id in (None, ''):
+            raise ValidationError('protein_id is required')
+        protein_id = str(protein_id)
+    else:
+        protein_id = _param(request, 'protein_id', default='')
+        if not protein_id:
+            raise ValidationError('protein_id is required')
+        protein_id = str(protein_id)
+    return ok(functional.get_interproscan_protein(protein_id))
+
+
+@api_view(['GET', 'POST'])
+@v1_api
+def interproscan_matches(request):
+    """单个蛋白的 InterProScan 全部匹配记录（逐行保留原始证据，可按 Analysis 过滤 + 分页）。
+
+    GET ``?protein_id=xxx&analysis=Pfam&limit=200&offset=0``
+    POST ``{"protein_id":"xxx","analysis":"Pfam","limit":200,"offset":0}``
+    返回分页结构：{protein_id, found, analysis, total, items, pagination}
+    无匹配 found=False（normal 数据缺失状态）。
+    """
+    if request.method == 'POST':
+        protein_id = request.data.get('protein_id')
+        if protein_id in (None, ''):
+            raise ValidationError('protein_id is required')
+        protein_id = str(protein_id)
+        analysis = request.data.get('analysis', '') or ''
+        limit = request.data.get('limit', 200)
+        offset = request.data.get('offset', 0)
+    else:
+        protein_id = _param(request, 'protein_id', default='')
+        if not protein_id:
+            raise ValidationError('protein_id is required')
+        protein_id = str(protein_id)
+        analysis = _param(request, 'analysis', default='')
+        limit = _param(request, 'limit', default='200')
+        offset = _param(request, 'offset', default='0')
+
+    return ok(functional.get_interproscan_matches(
+        protein_id, analysis=analysis, limit=limit, offset=offset))
+
+
+@api_view(['GET', 'POST'])
+@v1_api
+def functional_status(request):
+    """功能注释整体状态（eggNOG/InterProScan 文件路径配置 + 落库统计）。"""
+    return ok(functional.functional_status())
+
+
+@api_view(['GET', 'POST'])
+@v1_api
+def functional_analyses(request):
+    """InterProScan 分析来源清单（17 种来源 + 展示分类），供前端筛选下拉。"""
+    return ok(functional.list_analyses())
