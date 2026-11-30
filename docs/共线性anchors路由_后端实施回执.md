@@ -2,7 +2,7 @@
 
 > 对应需求：《共线性anchors文件路由_后端需求说明.md》（2026-11-16）
 > 回执日期：2026-11-16
-> 结论：**`/synteny/<pair>/work/<filename>` 契约已落地并可返回文件原文**；线上（远程 iCotton 主机）仍需把 Nginx 配置块加上（本机无 root，已提供可直接粘贴的配置片段与免 root 过渡方案）。
+> 结论：**`/synteny/<pair>/work/<filename>` 契约已落地并可返回文件原文**；线上（远程 GossypiumOmics 主机）仍需把 Nginx 配置块加上（本机无 root，已提供可直接粘贴的配置片段与免 root 过渡方案）。
 
 ---
 

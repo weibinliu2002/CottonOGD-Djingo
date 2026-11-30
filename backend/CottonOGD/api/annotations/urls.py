@@ -32,4 +32,6 @@ urlpatterns = [
          name='v1_annotations_functional_status'),
     path('functional/analyses/', views.functional_analyses,
          name='v1_annotations_functional_analyses'),
+    path('interproscan/matches/gene/<str:gene_id>/', views.gene_interproscan_matches,
+         name='v1_annotations_gene_interproscan_matches'),
 ]

@@ -1,7 +1,7 @@
 # Orthogroup 详情页后端接口补充提示词
 
 > 本文是一份**自包含**的后端开发提示词，可直接复制给后端开发（或 LLM）执行，
-> 用于补齐 iCotton Orthogroup 详情页目前缺失 / 无数据的后端端点。
+> 用于补齐 GossypiumOmics Orthogroup 详情页目前缺失 / 无数据的后端端点。
 > 对应前端页面：`/tools/orthogroup/:og_code`（OrthogroupDetailView）。
 
 ---
@@ -21,7 +21,7 @@
 ## 提示词正文
 
 ```
-你是一位资深 Django + DRF 后端工程师。请为 CottonOGD（iCotton）的 orthofinder
+你是一位资深 Django + DRF 后端工程师。请为 CottonOGD（GossypiumOmics）的 orthofinder
 应用补齐 Orthogroup 详情页所需的后端端点。
 
 # 背景

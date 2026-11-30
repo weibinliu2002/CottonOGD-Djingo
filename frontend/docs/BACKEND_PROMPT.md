@@ -8,7 +8,7 @@
 ## 提示词正文
 
 ```
-你是一位资深 Django + DRF 后端工程师。请为 CottonOGD（iCotton）棉花组学数据库
+你是一位资深 Django + DRF 后端工程师。请为 CottonOGD（GossypiumOmics）棉花组学数据库
 实现一批缺失的后端接口，并把若干存量接口的响应格式对齐到统一约定。
 
 # 一、项目背景

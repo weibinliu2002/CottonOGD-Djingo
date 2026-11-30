@@ -10,6 +10,7 @@ from rest_framework.decorators import api_view
 from CottonOGD.common.errors import InvalidValueError, ValidationError
 from CottonOGD.common.response import ok, paginated, v1_api
 from CottonOGD.server.annotations import dictionary, functional, go, kegg
+from CottonOGD.server.annotations.gene.matches import get_gene_interproscan_matches
 
 
 def _param(request, *names, default=''):
@@ -280,3 +281,31 @@ def functional_status(request):
 def functional_analyses(request):
     """InterProScan 分析来源清单（17 种来源 + 展示分类），供前端筛选下拉。"""
     return ok(functional.list_analyses())
+
+
+@api_view(['GET', 'POST'])
+@v1_api
+def gene_interproscan_matches(request):
+    """单个基因（gene_id）的 InterProScan 全部匹配（基因级只读查询，不改分析流程）。
+
+    映射链路与统一注释导入一致：gene_id -> db_id -> internal_id（SequenceIDs.txt）->
+    protein accession（intrtproscan_mapped.tsv）-> inspr6.tsv 原始匹配行（流式读取）。
+    保留真实 Start/Stop、Analysis 具体库名、签名/InterPro accession 与描述、GO/Pathway；
+    不去重，保留同一蛋白全部匹配。
+
+    GET ``?gene_id=xxx``
+    POST ``{"gene_id": "xxx"}``
+    返回 {gene_id, found, db_id, protein_accessions, matches, total_matches, source,
+    missing_reason?}；无匹配 found=False（正常状态，不报错）。
+    """
+    if request.method == 'POST':
+        gene_id = request.data.get('gene_id')
+        if gene_id in (None, ''):
+            raise ValidationError('gene_id is required')
+        gene_id = str(gene_id)
+    else:
+        gene_id = _param(request, 'gene_id', default='')
+        if not gene_id:
+            raise ValidationError('gene_id is required')
+        gene_id = str(gene_id)
+    return ok(get_gene_interproscan_matches(gene_id))

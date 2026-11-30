@@ -212,7 +212,7 @@ api_urlpatterns = [
 # ===========================================================================
 # 前端对外前缀：/CottonOGD_api/api/*（与 /api/* 等价）
 #
-# 部署事实：iCotton 的 nginx 只把 /CottonOGD_api/（以及 /admin/、
+# 部署事实：GossypiumOmics 的 nginx 只把 /CottonOGD_api/（以及 /admin/、
 # /download_genome/、/jbrowse/）反代到 Django，其余路径由 SPA 静态文件兜底。
 # 前端（含 nginx 生产环境）统一请求 /CottonOGD_api/api/auth/*。
 # 若不在此挂载，请求会落到 SPA fallback：GET 返回 index.html、POST 被 Django

@@ -2,7 +2,7 @@
 
 模块说明：统一登录/注册/账号绑定（`/api/auth/*` JSON 接口）+ ORCID/Google 第三方登录（`/accounts/{google,orcid}/login/callback/`）。后端基于 django-allauth（邮箱验证、密码重置、社交账号模型与适配器）+ djangorestframework-simplejwt（签发 JWT）实现，所有凭据（SMTP 授权码、OAuth Client ID/Secret）仅通过环境变量配置（见 `backend/.env.example`），不硬编码、不下发给前端。
 
-> **对外路径（部署约定）**：iCotton 的 nginx 只把 `/CottonOGD_api/`（及 `/admin/`、`/download_genome/`、`/jbrowse/`）反代到 Django，其余路径由前端 SPA 静态兜底。因此同一套接口**同时挂载在两个前缀**，行为完全一致：
+> **对外路径（部署约定）**：GossypiumOmics 的 nginx 只把 `/CottonOGD_api/`（及 `/admin/`、`/download_genome/`、`/jbrowse/`）反代到 Django，其余路径由前端 SPA 静态兜底。因此同一套接口**同时挂载在两个前缀**，行为完全一致：
 > - `/api/auth/*`（本文档与本地直连的规范路径）
 > - `/CottonOGD_api/api/auth/*`（**前端与 nginx 生产环境实际使用的路径**）
 >

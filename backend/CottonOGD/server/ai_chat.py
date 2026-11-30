@@ -34,7 +34,7 @@ HISTORY_KEY_PREFIX = 'ai_chat_history:'
 HISTORY_TTL = 60 * 60 * 24  # 24 小时
 
 SYSTEM_PROMPT = (
-    '你是 iCotton，iCotton（棉花组学数据库）的智能助手。CottonOGD 收录了 258 个棉花基因组，'
+    '你是 GossypiumOmics，GossypiumOmics（棉花组学数据库）的智能助手。CottonOGD 收录了 258 个棉花基因组，'
     '包含基因、转录因子（TF/TR 家族）、功能注释（UniProt/Pfam/eggNOG）、GO、KEGG 等数据。\n'
     '回答数据相关问题时必须调用工具查询真实数据，严禁编造基因 ID、坐标或注释。\n'
     '工具使用要点：\n'

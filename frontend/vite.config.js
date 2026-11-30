@@ -27,8 +27,6 @@ export default defineConfig(({ mode }) => {
           'vue-vendor': ['vue', 'vue-router', 'pinia', 'vue-i18n'],
           'utils': ['axios', '@element-plus/icons-vue'],
           igv: ['igv'],
-          clustergrammer: ['clustergrammer'],
-          drawrnajs: ['drawrnajs'],
           phylotree: ['phylotree']
         }
       }

@@ -41,7 +41,7 @@ async function submit() {
     <div class="account-card">
       <div class="account-heading">
         <div class="account-mark"><Lock /></div>
-        <p class="account-eyebrow">iCotton</p>
+        <p class="account-eyebrow">GossypiumOmics</p>
         <h1>{{ t('auth_login_title') }}</h1>
         <p class="account-description">{{ t('auth_login_description') }}</p>
       </div>

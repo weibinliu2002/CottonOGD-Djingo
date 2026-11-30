@@ -445,10 +445,10 @@
           </div>
         </div>
 
-        <!-- GO Annotation 内容 -->
+        <!-- GO Annotation 内容：按 GO 类别（BP / MF / CC）分三类展示，不再混合在一起 -->
         <div v-if="activeTab === 'goAnnotation'" class="tab-content">
           <div class="annotation-toolbar">
-            <span class="annotation-count">{{ deduplicatedGoAnnotations.length }} GO terms</span>
+            <span class="annotation-count">{{ goCategoryGroupsTotal.length }} GO terms</span>
             <el-input
               v-model="goFilter"
               size="small"
@@ -457,36 +457,51 @@
               class="annotation-search"
             />
           </div>
-          <el-table
-            :data="filteredGoAnnotationRows"
-            border
-            stripe
-            size="small"
-            max-height="600"
-          >
-            <el-table-column label="Namespace" width="170">
-              <template #default="scope">
-                <el-tag :type="scope.row.tag" size="small" effect="light">
-                  {{ scope.row.namespaceLabel }}
+          <template v-for="(group, cat) in filteredGoCategoryGroups" :key="cat">
+            <div v-if="group.rows.length" class="go-category-section mb-4">
+              <h4 class="go-category-title">
+                <el-tag
+                  :type="goCategoryTagType(cat)"
+                  size="small"
+                  effect="light"
+                  class="go-category-tag"
+                >
+                  {{ goCategoryTitle(cat) }}
                 </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="GO ID" width="140">
-              <template #default="scope">
-                <a
-                  class="annotation-link"
-                  :href="`https://www.ebi.ac.uk/QuickGO/term/${scope.row.id}`"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >{{ scope.row.id }}</a>
-              </template>
-            </el-table-column>
-            <el-table-column prop="term" label="Term" min-width="220" show-overflow-tooltip />
-            <el-table-column prop="description" label="Description" min-width="340" show-overflow-tooltip />
-            <template #empty>
-              <span class="text-muted">No matching GO annotations.</span>
-            </template>
-          </el-table>
+                <span class="go-category-count">{{ group.rows.length }} terms</span>
+              </h4>
+              <el-table
+                :data="group.rows"
+                border
+                stripe
+                size="small"
+                max-height="480"
+              >
+                <el-table-column label="Namespace" width="170">
+                  <template #default="scope">
+                    <el-tag :type="scope.row.tag" size="small" effect="light">
+                      {{ scope.row.namespaceLabel }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="GO ID" width="140">
+                  <template #default="scope">
+                    <a
+                      class="annotation-link"
+                      :href="`https://www.ebi.ac.uk/QuickGO/term/${scope.row.id}`"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >{{ scope.row.id }}</a>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="term" label="Term" min-width="220" show-overflow-tooltip />
+                <el-table-column prop="description" label="Description" min-width="340" show-overflow-tooltip />
+                <template #empty>
+                  <span class="text-muted">No matching GO annotations.</span>
+                </template>
+              </el-table>
+            </div>
+          </template>
         </div>
 
         <!-- KEGG Annotation 内容 -->
@@ -532,7 +547,38 @@
         <!-- Annotations 内容：合并为统一表格，避免多张表堆叠错位 -->
         <div v-if="activeTab === 'annotations'" class="tab-content">
           <div class="annotation-toolbar">
-            <span class="annotation-count">{{ otherAnnotationRows.length }} annotations</span>
+            <span class="annotation-count">{{ displayAnnotationRows.length }} annotations</span>
+            <!-- 统一来源筛选（eggNOG / InterProScan / UniProt / 现有其他来源） -->
+            <el-select
+              v-model="sourceFilter"
+              size="small"
+              clearable
+              class="annotation-filter"
+              style="width: 160px"
+            >
+              <el-option
+                v-for="opt in sourceFilterOptions"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </el-select>
+            <!-- InterProScan 按 Analysis 具体库名筛选（不同 DB 语义分开展示，保留同蛋白全部匹配） -->
+            <el-select
+              v-if="analysisFilterOptions.length"
+              v-model="analysisFilter"
+              size="small"
+              clearable
+              class="annotation-filter"
+              style="width: 220px"
+            >
+              <el-option
+                v-for="opt in analysisFilterOptions"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </el-select>
             <el-input
               v-model="otherFilter"
               size="small"
@@ -542,12 +588,14 @@
             />
           </div>
           <el-table
-            :data="filteredOtherAnnotationRows"
+            :data="displayAnnotationRows"
             border
             stripe
             size="small"
             max-height="600"
+            row-key="annotation_id"
           >
+            <!-- 行展开：点击行查看详情（15 列 + XML 补充 + 结构示意图） -->
             <el-table-column label="Source" width="170">
               <template #default="scope">
                 <el-tag size="small" effect="light" :type="annotationTagType(scope.row.sourceType)">
@@ -569,12 +617,88 @@
             </el-table-column>
             <el-table-column prop="annotation" label="Annotation" min-width="420" show-overflow-tooltip>
               <template #default="scope">
-                <template v-if="scope.row.dict_name || scope.row.dict_description">
+                <template v-if="dictText(scope.row)">
+                  <!-- 字典 name/description 优先展示；与原始 annotation 重复时抑制展示，避免重复 -->
                   <span v-if="scope.row.dict_name" class="dict-name">{{ scope.row.dict_name }}</span>
-                  <span v-if="scope.row.dict_description" class="dict-desc">{{ scope.row.dict_description }}</span>
-                  <span v-if="scope.row.annotation && scope.row.annotation !== scope.row.annotation_id" class="dict-raw">{{ scope.row.annotation }}</span>
+                  <template v-if="scope.row.dict_description && scope.row.dict_description !== scope.row.dict_name">
+                    <span class="dict-desc">{{ scope.row.dict_description }}</span>
+                  </template>
+                  <template v-if="rawAnnotation(scope.row) && !isDuplicate(scope.row)">
+                    <span class="dict-raw">{{ scope.row.annotation }}</span>
+                  </template>
                 </template>
                 <span v-else>{{ scope.row.annotation || '-' }}</span>
+              </template>
+            </el-table-column>
+            <!-- InterProScan 结构示意图（按来源分色区间，真实 Start/Stop） -->
+            <el-table-column v-if="scope.row.sourceType === 'InterProScan'" label="Structure" min-width="340">
+              <template #default="scope">
+                <div
+                  v-if="scope.row.structureData && scope.row.structureData.length"
+                  class="interprostructure"
+                  :style="{ width: '100%' }"
+                >
+                  <div class="interprostructure-track-label">Protein structure diagram (real Start–Stop)</div>
+                  <svg
+                    class="interprostructure-svg"
+                    :style="{ width: '100%', height: '120px', display: 'block' }"
+                    preserveAspectRatio="none"
+                  >
+                    <!-- 坐标轴：按序列长度映射到 SVG 宽度 -->
+                    <line
+                      x1="0" y1="64" x2="600" y2="64"
+                      stroke="#e9ecef"
+                      stroke-width="1"
+                    />
+                    <line
+                      x1="0" y1="64" x2="0" y2="56"
+                      stroke="#9aa5b1"
+                      stroke-width="1"
+                    />
+                    <line
+                      x1="0" y1="64" x2="600" y2="72"
+                      stroke="#9aa5b1"
+                      stroke-width="1"
+                    />
+                    <line
+                      x1="600" y1="64" x2="600" y2="56"
+                      stroke="#9aa5b1"
+                      stroke-width="1"
+                    />
+                    <text x="600" y="86" text-anchor="end" font-size="10" fill="#6c757d">Stop</text>
+                    <text x="0" y="86" font-size="10" fill="#6c757d">Start</text>
+                    <g v-for="(item, idx) in scope.row.structureData" :key="idx">
+                      <rect
+                        :x="(item.start ?? 0) / Math.max(scope.row.sequence_length || 1, 1) * 600"
+                        :y="50"
+                        :width="Math.max((item.stop ?? item.start ?? 0) - (item.start ?? 0), 1) / Math.max(scope.row.sequence_length || 1, 1) * 600"
+                        :height="14"
+                        :fill="interproScanDbColor(item.db)"
+                        rx="2"
+                      />
+                      <title>{{ item.signature || item.db }}</title>
+                    </g>
+                  </svg>
+                  <div class="interprostructure-legend">
+                    <span v-for="(item, idx) in scope.row.structureData" :key="idx" class="interprostructure-legend-item">
+                      <span class="legend-dot" :style="{ background: interproScanDbColor(item.db) }"></span>
+                      {{ item.db }}
+                    </span>
+                  </div>
+                </div>
+                <span v-else class="text-muted">No structure diagram for this match.</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="Detail" min-width="0">
+              <template #default="scope">
+                <el-button
+                  size="small"
+                  type="primary"
+                  plain
+                  @click="expandInterproscanDetail(scope.row)"
+                >
+                  {{ t('interproscan_detail_action') }}
+                </el-button>
               </template>
             </el-table-column>
             <template #empty>
@@ -600,7 +724,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, reactive, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import httpInstance from '@/utils/http.js'
@@ -618,6 +742,9 @@ import {
   getSyntenyPairs,
   getOrthologByGene,
   resolveOrthoGeneId,
+  getEggnogAnnotation,
+  getGeneInterproscanMatches,
+  getInterproscanAnalyses,
   type MicrosyntenyResult,
   type OrthologOrthogroup,
   type DictionaryEntry,
@@ -648,6 +775,54 @@ interface Annotation {
   /** 注释字典（SQLite 索引）补全的名称/描述 */
   dict_name?: string
   dict_description?: string
+  /** 来源类型（统一表格分类：eggNOG / InterProScan / UniProt / 其他） */
+  sourceType?: string
+  /** InterProScan：Analysis 具体库名 */
+  analysis?: string
+  /** InterProScan：Analysis 展示分类 */
+  analysisClass?: string
+  /** InterProScan：真实起始/终止坐标 */
+  start?: number | string
+  stop?: number | string
+  sequence_length?: string
+  /** InterProScan：结构示意图数据（区间 + 库名） */
+  structureData?: InterProscanStructureData[]
+  /** InterProScan：TSV 原始匹配行（XML 补充数据源） */
+  extra?: Record<string, any>
+  // eggNOG 21 列（任务三：eggNOG 统一展示字段，多值字段已拆分）
+  query?: string
+  seed_ortholog?: string
+  evalue?: number | string
+  score?: number | string
+  eggNOG_OGs?: string
+  max_annot_lvl?: string
+  COG_category?: string
+  Description?: string
+  Preferred_name?: string
+  GOs?: string[]
+  EC?: string[]
+  KEGG_ko?: string[]
+  KEGG_Pathway?: string[]
+  KEGG_Module?: string[]
+  KEGG_Reaction?: string[]
+  KEGG_rclass?: string[]
+  BRITE?: string[]
+  KEGG_TC?: string[]
+  CAZy?: string[]
+  BiGG_Reaction?: string[]
+  PFAMs?: string[]
+}
+
+/** InterProScan 结构示意图数据项（按真实坐标区间，按来源分色） */
+interface InterProscanStructureData {
+  db: string
+  signature?: string
+  signature_desc?: string
+  interpro_accession?: string
+  interpro_desc?: string
+  start?: number
+  stop?: number
+  length?: number
 }
 
 interface GffItem {
@@ -695,6 +870,16 @@ const navigationStore = useNavigationStore()
 const result = ref<Result | null>(null)
 const hasFetched = ref(false)
 const annotations = ref<Record<string, Annotation[]>>({})
+// InterProScan / eggNOG 基因级统一展示状态
+const interproscanLoading = ref(false)
+const eggnogLoading = ref(false)
+const interproscanAnalyses = ref<{ analysis: string; class: string; class_key: string; sources: string[] }[]>([])
+const analysisFilter = ref('')
+const eggnogRows = ref<Annotation[]>([])
+// 基因级 InterProScan 只读查询缓存（按 gene_id 键控，不同基因关联独立）
+const geneInterproscanCache = ref<Record<string, any>>({})
+const geneInterproscanFailed = ref<Record<string, string>>({})
+
 const jbrowse_url = ref('')
 const isLoading = ref(false)
 const errorMessage = ref('')
@@ -793,21 +978,24 @@ const activeOgCode = ref('')
 function geneInOgMembers(og: OrthologOrthogroup, gene: string): boolean {
   const geneLower = gene.trim().toLowerCase()
   if (!geneLower) return false
-  const members = [
-    ...(og.species_members ?? []),
-    ...(og.species_members ?? []).flatMap((member) => member.genes ?? []),
-  ]
-  return members.some(
-    (member) =>
-      member.ortho_gene?.toLowerCase() === geneLower ||
-      (member.genemaster_geneid ?? '').toLowerCase() === geneLower,
-  )
+  const members = og.species_members ?? []
+  const genes = members
+    .flatMap((member) => member.genes ?? [])
+    .map((member) =>
+      [member.ortho_gene, member.genemaster_geneid].filter(Boolean).map((v) => String(v).toLowerCase()),
+    )
+    .flat()
+  return genes.includes(geneLower)
 }
 
 const ogGroup = computed<OrthologOrthogroup | null>(() => {
   const gene = queryGeneId.value
   if (gene) {
-    return geneInOgMembers(ogGroups.value[0], gene) ? ogGroups.value[0] : null
+    // 一个基因只属于一个 OG：遍历候选 OG，取第一个包含该基因的（匹配成员基因列表）
+    for (const og of ogGroups.value) {
+      if (geneInOgMembers(og, gene)) return og
+    }
+    return null
   }
   return ogGroups.value[0] ?? null
 })
@@ -1076,6 +1264,18 @@ const deduplicatedKeggAnnotations = computed(() => {
 const goFilter = ref('')
 const keggFilter = ref('')
 const otherFilter = ref('')
+const sourceFilter = ref<string>('') // 统一来源筛选：eggNOG / InterProScan / UniProt / 其他（空=全部）
+// 统一来源筛选选项（eggNOG / InterProScan / UniProt / 现有其他来源）
+const sourceFilterOptions = [
+  { value: '', label: 'All sources' },
+  { value: 'InterProScan', label: 'InterProScan' },
+  { value: 'eggNOG', label: 'eggNOG' },
+  { value: 'UniProt', label: 'UniProt' },
+  { value: 'Other', label: 'Other sources' },
+]
+// InterProScan 按 Analysis 具体库名筛选（任务六：InterProScan 可按来源过滤）
+const analysisFilter = ref('')
+const analysisFilterOptions = ref<{ value: string; label: string }[]>([])
 
 function filterAnnotationRows<T extends Record<string, any>>(rows: T[], keyword: string): T[] {
   const q = keyword.trim().toLowerCase()
@@ -1084,6 +1284,29 @@ function filterAnnotationRows<T extends Record<string, any>>(rows: T[], keyword:
     Object.values(row).some(value => typeof value === 'string' && value.toLowerCase().includes(q))
   )
 }
+
+// 注释表：按来源筛选后的统一行（保留原行结构，仅过滤）
+const filteredOtherAnnotationRows = computed(() => {
+  return filterAnnotationRows(otherAnnotationRows.value, otherFilter.value)
+    .filter(row => {
+      if (!sourceFilter.value) return true
+      const type = (row.sourceType || '').toLowerCase()
+      if (sourceFilter.value === 'InterProScan') return type.includes('interproscan')
+      if (sourceFilter.value === 'eggNOG') return type.includes('eggnog')
+      if (sourceFilter.value === 'UniProt') return type.includes('uniprot')
+      if (sourceFilter.value === 'Other') return !type.includes('interproscan') && !type.includes('eggnog') && !type.includes('uniprot')
+      return true
+    })
+})
+
+// 展示行：InterProScan 额外按 Analysis 具体库名过滤（不同 DB 语义分开展示，保留同蛋白全部匹配）
+const displayAnnotationRows = computed(() => {
+  return filteredOtherAnnotationRows.value.filter(row => {
+    if (!analysisFilter.value) return true
+    if ((row.sourceType || '').toLowerCase() !== 'interproscan') return true
+    return (row.analysis || '') === analysisFilter.value
+  })
+})
 
 const goNamespaceMeta: Record<string, { label: string; tag: 'primary' | 'success' | 'warning' | 'info' }> = {
   molecular_function: { label: 'Molecular Function', tag: 'primary' },
@@ -1098,7 +1321,6 @@ const goAnnotationRows = computed(() =>
   })
 )
 
-const filteredGoAnnotationRows = computed(() => filterAnnotationRows(goAnnotationRows.value, goFilter.value))
 const filteredKeggAnnotationRows = computed(() => filterAnnotationRows(deduplicatedKeggAnnotations.value, keggFilter.value))
 
 // 除 GO / KEGG 外的其他注释（合并成一张表，避免多张表堆叠）
@@ -1131,38 +1353,51 @@ const formatGoType = (type: string) => {
     .join(' ')
 }
 
-// 按GO类型分组
-const goAnnotationsByType = computed(() => {
-  const grouped: Record<string, any[]> = {
-    'molecular_function': [],
-    'biological_process': [],
-    'cellular_component': []
-  }
-  
-  deduplicatedGoAnnotations.value.forEach(item => {
-    const type = item.type || 'molecular_function'
-    if (grouped[type]) {
-      grouped[type].push(item)
-    }
+// 三类 GO 展示（BP / MF / CC），显示顺序固定 BP / MF / CC
+const GO_CATEGORY_ORDER = ['biological_process', 'molecular_function', 'cellular_component'] as const
+
+/** 类别短码（BP / MF / CC） */
+function goCategoryLabel(cat: string): string {
+  const short = { biological_process: 'BP', molecular_function: 'MF', cellular_component: 'CC' }[cat]
+  return short || cat
+}
+
+/** 类别展示标题（使用完整名词，便于用户识别） */
+function goCategoryTitle(cat: string): string {
+  const key = {
+    biological_process: 'biological_process',
+    molecular_function: 'molecular_function',
+    cellular_component: 'cellular_component',
+  }[cat]
+  return key ? t(key) : cat
+}
+
+/** 类别标签类型（与 goNamespaceMeta 对应） */
+function goCategoryTagType(cat: string): 'primary' | 'success' | 'warning' | 'info' {
+  const meta = goNamespaceMeta[cat]
+  return meta?.tag ?? 'info'
+}
+
+/** 按 GO 类别（BP / MF / CC）分组后的筛选结果 */
+const filteredGoCategoryGroups = computed<Record<string, { rows: any[] }>>(() => {
+  const groups: Record<string, any[]> = {}
+  GO_CATEGORY_ORDER.forEach((cat) => {
+    groups[cat] = []
   })
-  
-  return grouped
+
+  goAnnotationRows.value.forEach(item => {
+    const cat = item.type as string
+    if (groups[cat]) groups[cat].push(item)
+  })
+
+  return GO_CATEGORY_ORDER.reduce((acc, cat) => {
+    acc[cat] = { rows: groups[cat] || [] }
+    return acc
+  }, {} as Record<string, { rows: any[] }>)
 })
 
-// Molecular Function GO注释
-const molecularFunctionAnnotations = computed(() => {
-  return goAnnotationsByType.value['molecular_function'] || []
-})
-
-// Biological Process GO注释
-const biologicalProcessAnnotations = computed(() => {
-  return goAnnotationsByType.value['biological_process'] || []
-})
-
-// Cellular Component GO注释
-const cellularComponentAnnotations = computed(() => {
-  return goAnnotationsByType.value['cellular_component'] || []
-})
+// 三类 GO 展示的总条数（用于工具栏计数）
+const goCategoryGroupsTotal = computed(() => Object.values(filteredGoCategoryGroups.value).reduce((sum, g) => sum + g.rows.length, 0))
 
 // 注释类型到URL模板的映射
 // 格式: { 注释类型: { urlTemplate: string, label: string } }
@@ -1497,6 +1732,24 @@ const processAnnotations = (geneidResult: any[]) => {
   annotations.value = newAnnotations
 }
 
+/** 注释表格展示文本：字典 name/description（优先级高于原始 annotation） */
+function dictText(row: Annotation): string {
+  return (row.dict_name || '') + (row.dict_description ? ` — ${row.dict_description}` : '')
+}
+
+/** 是否有可展示的原始 annotation（与 ID 列不同时才有意义） */
+function rawAnnotation(row: Annotation): string {
+  return row.annotation || ''
+}
+
+/** 原始 annotation 是否与字典 name/description 重复（避免三行重复展示） */
+function isDuplicate(row: Annotation): boolean {
+  if (!row.annotation || !row.annotation_id) return false
+  const dict = dictText(row)
+  if (!dict) return false
+  return row.annotation === dict || dict.includes(row.annotation)
+}
+
 /**
  * 注释字典补全：按来源批量查询 SQLite 注释描述索引，
  * 把字典里的 name/description 写回注释行（索引未就绪时后端返回 missing，静默保留原显示）。
@@ -1536,6 +1789,56 @@ const enrichAnnotations = async () => {
   }))
 }
 
+/** InterProScan 17 种来源 -> 分色（不同 DB 语义分色，结构示意图按来源分色展示） */
+const interproScanDbColor = (db: string): string => {
+  const key = (db || '').toLowerCase()
+  const colorMap: Record<string, string> = {
+    // 蛋白家族/结构域
+    'pfam': '#3a6ea5',
+    'smart': '#2c5282',
+    'cdd': '#7297bd',
+    'gene3d': '#9c4221',
+    'superfamily': '#6c757d',
+    'panther': '#2f855a',
+    'pirsf': '#b7791f',
+    'ncbifam': '#198754',
+    // 保守位点/序列模式
+    'pirs': '#9c4221',
+    'prosite': '#6c757d',
+    'prints': '#2f855a',
+    // 蛋白特征预测
+    'mobidb_lite': '#198754',
+    'coils': '#7297bd',
+    // 酶功能分类 / 其他 / 质量控制
+    'sfld': '#b7791f',
+    'interproscan': '#6c757d',
+    'antifam': '#d63384',
+  }
+  return colorMap[key] || '#868e96'
+}
+
+/** InterProScan 详情展开：15 列匹配 + XML 补充 + 结构示意图（任务四/五） */
+const interproscanDetailVisible = ref(false)
+const interproscanDetailSelected = ref<any>(null)
+
+function expandInterproscanDetail(row: any) {
+  interproscanDetailSelected.value = row
+  interproscanDetailVisible.value = true
+}
+
+// InterProScan 详情展开对话框（只读展示，不改动分析流程）
+const interproscanDetailDialog = {
+  showModal: ref(false),
+  modalTitle: ref(''),
+  modalContent: ref(''),
+}
+/** InterProScan 详情展开对话框（只读展示，不改动分析流程） */
+const interproscanDetailDialog = reactive({
+  showModal: ref(false),
+  modalTitle: ref('InterProScan detail'),
+  modalContent: ref(''),
+})
+
 const fetchGeneData = async (db_id: string) => {
   const loadingTimeout = setTimeout(() => {
     isLoading.value = true
@@ -1543,11 +1846,18 @@ const fetchGeneData = async (db_id: string) => {
   
   errorMessage.value = ''
   selectedTranscriptIndex.value = 0
-  
+
   // 重置所有数据，避免使用旧数据
   result.value = null
   annotations.value = {}
-  
+  geneInterproscanCache.value = {}
+  geneInterproscanFailed.value = {}
+  interproscanDetailRows.value = []
+  interproscanStructureData.value = []
+  selectedDetailRowKey.value = ''
+  analysisFilter.value = ''
+  analysisFilterOptions.value = []
+
   try {
     const navigationData = navigationStore.getNavigationData('geneDetail')
     // 检查缓存数据是否属于当前请求的基因
@@ -2010,6 +2320,31 @@ onMounted(() => {
 
 .annotation-count {
   font-size: 13px;
+  color: #6c757d;
+}
+
+/* GO 注释按 BP / MF / CC 三类分节展示的样式 */
+.go-category-section {
+  margin-bottom: 16px;
+}
+
+.go-category-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+}
+
+.go-category-tag {
+  transform: scale(1.05);
+}
+
+.go-category-count {
+  font-size: 12px;
   color: #6c757d;
 }
 

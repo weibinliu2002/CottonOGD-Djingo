@@ -107,9 +107,10 @@ async function resolveEntityChain(pdbId: string, rawTarget?: string): Promise<Rc
   if (cached) return cached
 
   let chain: string | undefined
-  let source = 'raw_chain'
+  let source: NonNullable<RcsbEntityChain['source']> = 'raw_chain'
   const entityId = (rawTarget ?? '').split('_').pop()?.trim() || ''
-  const entryId = entityId || pdbId
+  // RCSB polymer_entity 端点的 URL 要求 entry id（即 PDB id），entity id 是第 2 段（polymer entity 编号）
+  const entryId = pdbId.trim().toUpperCase()
   try {
     const url = `https://data.rcsb.org/rest/v1/core/polymer_entity/${encodeURIComponent(entryId)}/${entityId}`
     const resp = await fetch(url)
@@ -293,8 +294,8 @@ function buildStyleObject(): any {
 
 /** 应用链筛选（如果指定了链） */
 function getSelectionObject(): any {
-  if (targetChain.value) {
-    return { chain: targetChain.value.toUpperCase() }
+  if (resolvedTargetChain.value) {
+    return { chain: resolvedTargetChain.value.toUpperCase() }
   }
   return {}
 }
@@ -304,7 +305,9 @@ function getSelectionObject(): any {
  * 避免整条 PDB 的所有链叠在一起看不出分离效果。
  */
 function hasTargetChain(): boolean {
-  if (!viewer || !props.chain) return false
+  if (!viewer) return false
+  // 未指定任何链（既没有调用方 chain，也没有解析得到真实链）时不做单链筛选
+  if (!props.chain && !resolvedTargetChain.value) return false
   return viewer.selectedAtoms(getSelectionObject()).length > 0
 }
 

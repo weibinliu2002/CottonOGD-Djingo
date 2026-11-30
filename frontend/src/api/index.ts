@@ -2509,3 +2509,15 @@ export async function getFunctionalStatus(): Promise<ApiResult<Record<string, un
     return fail<Record<string, unknown>>(toMessage(e), {})
   }
 }
+
+/** 基因级 InterProScan 全部匹配（只读查询：不改分析流程，按基因映射取真实 Start/Stop/来源） */
+export async function getGeneInterproscanMatches(geneId: string): Promise<ApiResult<Record<string, unknown>>> {
+  try {
+    const res = await httpInstance.get('/CottonOGD_api/api/v1/annotations/interproscan/matches/gene/', {
+      params: { gene_id: geneId },
+    })
+    return ok((res ?? {}) as unknown as Record<string, unknown>)
+  } catch (e) {
+    return fail<Record<string, unknown>>(toMessage(e), {})
+  }
+}

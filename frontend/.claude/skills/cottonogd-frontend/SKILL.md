@@ -1,6 +1,6 @@
 ---
 name: cottonogd-frontend
-description: CottonOGD/iCotton 棉花组学数据库前端（Vue 3 + Vite + Element Plus）的开发与构建规范。在本项目中创建/修改组件、页面、store、样式，或执行前端构建验证时使用。
+description: CottonOGD/GossypiumOmics 棉花组学数据库前端（Vue 3 + Vite + Element Plus）的开发与构建规范。在本项目中创建/修改组件、页面、store、样式，或执行前端构建验证时使用。
 ---
 
 # CottonOGD 前端开发规范

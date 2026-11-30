@@ -65,7 +65,7 @@ async function submit() {
     <div class="account-card">
       <div class="account-heading">
         <div class="account-mark"><Lock /></div>
-        <p class="account-eyebrow">iCotton</p>
+        <p class="account-eyebrow">GossypiumOmics</p>
         <h1>{{ submitted ? t('auth_reset_success_title') : t('auth_reset_title') }}</h1>
         <p class="account-description">
           {{ submitted ? t('auth_reset_success_description') : t('auth_reset_description') }}

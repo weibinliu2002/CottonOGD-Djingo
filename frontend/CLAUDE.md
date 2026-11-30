@@ -1,6 +1,6 @@
 # CottonOGD Frontend
 
-Vue 3 + Vite + Element Plus 前端（iCotton 棉花组学数据库）。
+Vue 3 + Vite + Element Plus 前端（GossypiumOmics 棉花组学数据库）。
 
 ## 强制要求
 

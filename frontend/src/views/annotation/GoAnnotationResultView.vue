@@ -43,45 +43,76 @@
               <span>{{ t('annotation_results') }}</span>
             </div>
           </template>
-          <el-table
-            :data="table.pagedData"
-            style="width: 100%"
-            @sort-change="table.handleSortChange"
-          >
-            <el-table-column prop="Chr" :label="t('chromosome')" width="80" sortable="custom" />
-            <el-table-column prop="Start" :label="t('start_position')" width="100" sortable="custom" />
-            <el-table-column prop="End" :label="t('end_position')" width="100" sortable="custom" />
-            <!-- v1 返回字段名为 ID；旧版为 Gene_ID，二者都兼容 -->
-            <el-table-column prop="ID" :label="t('gene_id')" width="150" sortable="custom">
-              <template #default="{ row }">{{ row.ID || row.Gene_ID || row.gene_id || '' }}</template>
-            </el-table-column>
-            <el-table-column prop="GO_ID" :label="t('go_id')" width="150" sortable="custom" />
-            <el-table-column prop="Description" :label="t('description')" sortable="custom" />
-            <el-table-column prop="Gene_Ontology" :label="t('go_category')" width="150" sortable="custom" />
-          </el-table>
+          <!-- GO 注释按三类（BP / MF / CC）分节展示，不再混在一张表中 -->
+          <template v-for="(group, cat) in goResultGroups" :key="cat">
+            <div v-if="group.rows.length" class="go-category-section mb-4">
+              <h4 class="go-category-title">
+                <el-tag
+                  :type="goCategoryTagType(cat)"
+                  size="small"
+                  effect="light"
+                >
+                  {{ goCategoryLabel(cat) }}
+                </el-tag>
+                <span class="go-category-count">
+                  {{ t('records') }} {{ group.rows.length }}
+                </span>
+              </h4>
+
+              <el-card class="mb-3">
+                <template #header>
+                  <span>{{ cat }}</span>
+                </template>
+                <el-table
+                  :data="group.table.pagedData"
+                  style="width: 100%"
+                  @sort-change="group.table.handleSortChange"
+                >
+                  <el-table-column prop="Chr" :label="t('chromosome')" width="80" sortable="custom" />
+                  <el-table-column prop="Start" :label="t('start_position')" width="100" sortable="custom" />
+                  <el-table-column prop="End" :label="t('end_position')" width="100" sortable="custom" />
+                  <!-- v1 返回字段名为 ID；旧版为 Gene_ID，二者都兼容 -->
+                  <el-table-column prop="ID" :label="t('gene_id')" width="150" sortable="custom">
+                    <template #default="{ row }">{{ row.ID || row.Gene_ID || row.gene_id || '' }}</template>
+                  </el-table-column>
+                  <el-table-column prop="GO_ID" :label="t('go_id')" width="150" sortable="custom" />
+                  <el-table-column prop="Description" :label="t('description')" sortable="custom">
+                    <template #default="scope">
+                      {{ scope.row.description?.name || '' }}
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="Gene_Ontology" :label="t('go_category')" width="150" sortable="custom">
+                    <template #default="scope">
+                      <el-tag size="small" effect="light">{{ scope.row.GO_Category }}</el-tag>
+                    </template>
+                  </el-table-column>
+                </el-table>
+
+                <!-- 关键词筛选 + 计数 + 导出（阶段 3.2 新增，不改变下方原有分页行为） -->
+                <TableToolbar
+                  v-model="group.table.keyword"
+                  :total="group.table.total"
+                  :columns="goExportColumns"
+                  :rows="group.table.sortedRows"
+                  filename="go_annotation_results.csv"
+                  class="mt-4"
+                />
+
+                <el-pagination
+                  v-if="group.table.total > group.table.pageSize"
+                  v-model:current-page="group.table.currentPage"
+                  v-model:page-size="group.table.pageSize"
+                  :page-sizes="group.table.pageSizes"
+                  layout="total, sizes, prev, pager, next, jumper"
+                  :total="group.table.total"
+                  @size-change="group.table.handleSizeChange"
+                  @current-change="group.table.handleCurrentChange"
+                  class="mt-4"
+                />
+              </el-card>
+            </div>
+          </template>
         </el-card>
-
-        <!-- 关键词筛选 + 计数 + 导出（阶段 3.2 新增，不改变下方原有分页行为） -->
-        <TableToolbar
-          v-model="table.keyword"
-          :total="table.total"
-          :columns="exportColumns"
-          :rows="table.sortedRows"
-          filename="go_annotation_results.csv"
-          class="mt-4"
-        />
-
-        <el-pagination
-          v-if="table.total > table.pageSize"
-          v-model:current-page="table.currentPage"
-          v-model:page-size="table.pageSize"
-          :page-sizes="table.pageSizes"
-          layout="total, sizes, prev, pager, next, jumper"
-          :total="table.total"
-          @size-change="table.handleSizeChange"
-          @current-change="table.handleCurrentChange"
-          class="mt-4"
-        />
       </div>
       
       <el-alert
@@ -151,13 +182,16 @@ const table = useEnhancedTable<GoRow>(allResults, {
   searchFields: ['Gene_ID', 'GO_ID', 'Description', 'Gene_Ontology', 'Chr'],
 })
 
-// 与原 perPage 联动：原下拉修改 perPage 时同步到增强分页
+// 与原 perPage 联动：原下拉修改 perPage 时同步所有分区的每页条数
 watch(perPage, (size) => {
-  table.pageSize = size
+  Object.values(goResultGroups.value).forEach((group) => {
+    group.table.pageSize = size
+  })
 })
+watch(allResults, () => renderAllCharts(), { deep: true })
 
-/** 导出列定义 */
-const exportColumns: ExportColumn<GoRow>[] = [
+/** 导出列定义（三类共用，导出时按所属类别输出） */
+const goExportColumns: ExportColumn<GoRow>[] = [
   { key: 'Chr', label: 'Chr' },
   { key: 'Start', label: 'Start' },
   { key: 'End', label: 'End' },
@@ -167,20 +201,79 @@ const exportColumns: ExportColumn<GoRow>[] = [
   { key: 'Gene_Ontology', label: 'Gene Ontology' },
 ]
 
-// 总页数
+/** 类别短码：BP / MF / CC（与后端 GO_NAMESPACE_TO_SHORT 对齐） */
+const GO_CATEGORY_SHORT: Record<string, string | undefined> = {
+  biological_process: 'BP',
+  molecular_function: 'MF',
+  cellular_component: 'CC',
+}
+
+/** 三类展示顺序（固定 BP / MF / CC） */
+const GO_CATEGORY_ORDER: readonly string[] = ['biological_process', 'molecular_function', 'cellular_component']
+
+/** 类别展示标题（使用完整名词） */
+function goCategoryLabel(cat: string): string {
+  const key = {
+    biological_process: 'biological_process',
+    molecular_function: 'molecular_function',
+    cellular_component: 'cellular_component',
+  }[cat]
+  return key ? t(key) : cat
+}
+
+/** 类别标签类型（primary / success / warning） */
+function goCategoryTagType(cat: string): 'primary' | 'success' | 'warning' {
+  const meta: Record<string, 'primary' | 'success' | 'warning'> = {
+    biological_process: 'success',
+    molecular_function: 'primary',
+    cellular_component: 'warning',
+  }
+  return meta[cat] ?? 'info'
+}
+
+/** 按类别分组后的行（每条行上补 GO_Category 短码，供表格与导出使用） */
+const goGroupedRows = computed(() => {
+  const grouped: Record<string, any[]> = {}
+  GO_CATEGORY_ORDER.forEach((cat) => {
+    grouped[cat] = []
+  })
+
+  allResults.value.forEach((row: GoRow) => {
+    const namespace = row['Gene_Ontology'] ?? ''
+    const cat = GO_CATEGORY_SHORT[namespace] ?? ''
+    if (!cat) return
+    grouped[cat].push({ ...row, GO_Category: cat })
+  })
+
+  return grouped
+})
+
+/**
+ * 按类别分组后的展示结构：每个类别带一条增强表格实例（筛选 / 排序 / 导出 / 分页各自独立）。
+ * 模板按固定顺序依次渲染 BP / MF / CC 三个分区，类别为空时不渲染。
+ */
+const goResultGroups = computed(() => {
+  const tables: Record<string, ReturnType<typeof useEnhancedTable>> = {}
+  const groups: Record<string, { rows: any[] }> = {}
+
+  GO_CATEGORY_ORDER.forEach((cat) => {
+    if (!goGroupedRows.value[cat]?.length) return
+    tables[cat] = useEnhancedTable(goGroupedRows.value[cat], {
+      pageSize: perPage.value,
+      pageSizes: [5, 10, 25, 50],
+      searchFields: ['GO_ID', 'Description', 'Gene_Ontology', 'Chr'],
+    })
+    groups[cat] = { rows: tables[cat].sortedRows, table: tables[cat] as any }
+  })
+
+  return GO_CATEGORY_ORDER.filter((cat) => groups[cat]).reduce((acc, cat) => {
+    acc[cat] = groups[cat]
+    return acc
+  }, {} as Record<string, { rows: any[]; table: any }>)
+})
+
+// 总页数（供调试与旧分页状态保留）
 const totalPages = computed(() => Math.ceil(total.value / perPage.value))
-
-// 处理每页显示条数变更（前端分页，不重新请求）
-const handlePerPageChange = () => {
-  currentPage.value = 1
-  // 不需要重新请求，只更新分页显示
-}
-
-// 切换页面（前端分页，不重新请求）
-const changePage = (page: number) => {
-  currentPage.value = page
-  // 不需要重新请求，只更新分页显示
-}
 
 // 加载结果数据（只在初始化时调用一次）
 const loadResults = async () => {
