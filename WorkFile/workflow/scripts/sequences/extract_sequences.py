@@ -10,16 +10,15 @@ span20000.fa is produced by gffread -u --w-add 20000 and split later by
 split_flanks.py.
 """
 import argparse
+import gzip
 import os
 import re
 import shutil
 import subprocess
 import sys
 
-try:
-    from pyfaidx import Fasta
-except Exception:  # pragma: no cover - pyfaidx is present in backend venv
-    Fasta = None
+# pyfaidx 是 backend/venv 的固定依赖，缺失时直接 ImportError，不静默降级。
+from pyfaidx import Fasta
 
 
 def run(cmd):
@@ -44,7 +43,6 @@ def parse_attrs(text):
 
 
 def open_text(path):
-    import gzip
     with open(path, "rb") as fh:
         magic = fh.read(2)
     if magic == b"\x1f\x8b":
@@ -143,17 +141,11 @@ def main():
         "-u", span, "--w-add", str(args.flank),
     ])
 
-    # gene_genome.fa needs an index; make one if it is missing.
+    # gene_genome.fa 依赖 .fai 索引；缺失时用 samtools 建一次。
     fai = args.genome + ".fai"
     if not os.path.exists(fai):
-        try:
-            run([args.samtools, "faidx", args.genome])
-        except Exception as exc:
-            print(f"[WARNING] samtools faidx failed: {exc}", file=sys.stderr)
+        run([args.samtools, "faidx", args.genome])
 
-    if Fasta is None:
-        print("[ERROR] pyfaidx is required for gene_genome.fa", file=sys.stderr)
-        return 3
     genome = Fasta(args.genome, as_raw=True, sequence_always_upper=False)
     try:
         records = gene_records(args.gff, genome)

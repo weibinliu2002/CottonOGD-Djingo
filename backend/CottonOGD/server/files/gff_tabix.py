@@ -1,8 +1,11 @@
 """基因组 GFF 文件的 tabix 加速检索服务（server 层，纯数据层无 HTTP 依赖）。
 
 对 `data/Genome/gff/{genome}.gff.gz`（与配套 `.tbi` 索引）做随机区间
-检索，替代对 MySQL `gene_assembly`（~2.45 亿行，COUNT 即超时）的逐基因
-扫描。
+检索，供**基因摘要/详情**（genes/service.py）展示完整 GFF 特征
+（gene/mRNA/CDS/exon 等）使用。
+
+说明：区间检索、基因坐标等其它场景已改查 genemaster / transcriptmaster
+的坐标列（server.genes.locations），本模块只保留基因详情所需的 GFF 行读取。
 
 设计约束（对应任务附件）：
 - 所有路径通过 settings/环境变量集中配置，禁止在服务端写绝对路径；
@@ -191,8 +194,8 @@ def fetch_rows_by_db_ids(db_ids: list) -> list[dict]:
     """按 db_id 列表取 GFF 行（gene_info ORM 字段兼容）。
 
     先用 GeneMaster 把 db_id 映射到 (geneid, genome)，再由 tabix 随机
-    区间检索该基因 span 内全部行（gene/mRNA/CDS/exon 等）；tabix 无索引
-    或无匹配的 db_id 回退 MySQL gene_assembly。
+    区间检索该基因 span 内全部行（gene/mRNA/CDS/exon 等）。纯 tabix：
+    tabix 无索引或无匹配的 db_id 直接跳过，不再回退 MySQL gene_assembly。
 
     返回行统一带 ``id_id``（来源 db_id）与 ``genome``（基因组名），
     与 genes/service.py 的消费方式一致。
@@ -208,67 +211,18 @@ def fetch_rows_by_db_ids(db_ids: list) -> list[dict]:
 
     rows: list[dict] = []
     counter = 0
-    resolved: set[int] = set()
     for genome, gene_map in by_genome.items():
         for geneid, db_id in gene_map.items():
             gene_rows = fetch_genes_by_geneids(genome, [geneid])
             if not gene_rows:
                 continue
-            resolved.add(db_id)
             for row in gene_rows:
                 row['id'] = counter
                 row['id_id'] = db_id
                 row['genome'] = genome
                 rows.append(row)
                 counter += 1
-
-    missing = [db_id for db_id in targets if db_id not in resolved]
-    if missing:
-        rows.extend(_orm_rows_by_db_ids(missing))
     return rows
-
-
-def _orm_rows_by_db_ids(db_ids: list) -> list[dict]:
-    """MySQL gene_assembly 回退：按 id_id 批量取行并映射 genome 名。"""
-    from CottonOGD.models import gene_info
-
-    orm_rows = list(gene_info.objects.filter(id_id__in=db_ids).values(
-        'id', 'id_id', 'seqid', 'source', 'type', 'start', 'end', 'strand',
-        'phase', 'value', 'attributes', 'genome'))
-    if not orm_rows:
-        return []
-    from CottonOGD.models import Species_info
-
-    genome_ids = {row['genome'] for row in orm_rows if row.get('genome')}
-    name_map = dict(Species_info.objects.filter(id__in=genome_ids)
-                    .values_list('id', 'name'))
-    for row in orm_rows:
-        row['genome'] = name_map.get(row.get('genome'), '')
-        row['geneid'] = _geneid_from_attrs(row.get('attributes') or '')
-    return orm_rows
-
-
-def fetch_gene_coords(genome: str, target: str):
-    """geneid + genome -> (seqid, start, end, strand)；找不到返回 None。
-
-    走进程内缓存的基因索引（只扫一次 gff.gz）；兼容带/不带版本后缀。
-    """
-    target = str(target or '').strip()
-    if not target:
-        return None
-    index = _build_gene_index(genome)
-    loc = index.get(target)
-    if loc is None:
-        cleaned = target.rsplit('.', 1)[0] if '.' in target else target
-        loc = index.get(cleaned)
-    return loc
-
-
-def fetch_genes_in_region(genome: str, seqid: str, start: int,
-                          end: int) -> list[dict]:
-    """区间内 type == 'gene' 的 GFF 行（输入 1-based inclusive）。"""
-    rows = fetch_genes_by_region(genome, seqid, start, end)
-    return [row for row in rows if row.get('type') == 'gene']
 
 
 def _geneid_from_attrs(attrs: str) -> str | None:

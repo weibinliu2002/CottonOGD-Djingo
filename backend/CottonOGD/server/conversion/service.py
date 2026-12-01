@@ -42,6 +42,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -57,11 +58,10 @@ from CottonOGD.common.errors import (
     UpstreamError,
     ValidationError,
 )
-from CottonOGD.common.ids import clean_gene_id, dedupe, split_ids
+from CottonOGD.common.ids import dedupe, split_ids
 from CottonOGD.common.subprocess import run_cmd
-from CottonOGD.models import GeneMaster
-from CottonOGD.server.files.gff_tabix import (
-    fetch_genes_in_region, fetch_gene_coords)
+from CottonOGD.server.genes.locations import (
+    fetch_gene_coords, genes_in_region as _genes_in_region)
 
 logger = logging.getLogger(__name__)
 
@@ -270,12 +270,18 @@ def parse_tool(value):
 
 
 def parse_float(value, name, default):
+    """解析比例型浮点参数：拒绝非数字、NaN/Inf 与 [0, 1] 之外的值。"""
     if value in (None, ''):
         return default
     try:
-        return float(str(value).strip())
+        number = float(str(value).strip())
     except (TypeError, ValueError):
         raise InvalidValueError(f'{name} 必须是数字')
+    if not math.isfinite(number):
+        raise InvalidValueError(f'{name} 必须是有限数字')
+    if not 0 <= number <= 1:
+        raise InvalidValueError(f'{name} 必须在 0 到 1 之间')
+    return number
 
 
 def parse_tool_params(tool=None, min_match=None, min_map_ratio=None):
@@ -481,38 +487,28 @@ def map_query(tool, chain_path, chrom, start, end, strand='+',
 
 
 # ---------------------------------------------------------------------------
-# 基因坐标查询（tabix gff.gz，替代 MySQL gene_info 扫描）
+# 基因坐标查询（genemaster / transcriptmaster 坐标列）
 # ---------------------------------------------------------------------------
 def gene_coords(genome, gene_id):
     """geneid + genome -> (seqid, start, end, strand)；找不到返回 None。
 
-    优先 tabix 随机检索（data/Genome/gff/{genome}.gff.gz + .tbi）；
-    先确认基因在 GeneMaster 中存在，再从 tabix 取坐标。不依赖 db_id，
-    只需 geneid + genome；兼容带/不带版本后缀的基因名。
+    直接查 genemaster 坐标列（fetch_gene_coords 内部兼容带/不带版本后缀）。
     """
-    gm = GeneMaster.objects.filter(genome__name=genome, geneid=gene_id).first()
-    if gm is None:
-        cleaned = clean_gene_id(gene_id)
-        if cleaned != gene_id:
-            gm = GeneMaster.objects.filter(
-                genome__name=genome, geneid=cleaned).first()
-    target = gm.geneid if gm is not None else gene_id
-    return fetch_gene_coords(genome, target)
+    return fetch_gene_coords(genome, gene_id)
 
 
 def genes_in_region(genome, chrom, start, end):
-    """目标基因组落在 [start, end] 内的基因（1-based inclusive）。
+    """目标基因组与 [start, end] 重叠的基因（1-based inclusive）。
 
-    纯 tabix：取该区间全部行，仅保留 type=='gene'；每条带 gene_id、
-    chr/start/end/strand，与调用方预期字段一致。
+    每条带 gene_id、chr/start/end/strand，与调用方预期字段一致。
     """
-    rows = fetch_genes_in_region(genome, chrom, start, end)
+    rows = _genes_in_region(genome, chrom, start, end)
     return [{
-        'gene_id': r.get('geneid') or '',
-        'chr': r.get('seqid') or chrom,
-        'start': r.get('start', 0),
-        'end': r.get('end', 0),
-        'strand': r.get('strand') or '+',
+        'gene_id': r['geneid'],
+        'chr': r['seqid'] or chrom,
+        'start': r['start'],
+        'end': r['end'],
+        'strand': r['strand'] if r['strand'] != '.' else '+',
     } for r in rows]
 
 
@@ -646,8 +642,8 @@ def convert_gene_ids(source_genome, target_genome, gene_ids, *, tool=None,
                      min_match=None, min_map_ratio=None):
     """基因 ID 转换（source -> target）。
 
-    流程：geneid -> 源基因坐标（gene_info）-> 工具区间转换
-    -> 目标基因组同位置基因（gene_info 反查）。
+    流程：geneid -> 源基因坐标（tabix gff.gz）-> 工具区间转换
+    -> 目标基因组同位置基因（tabix gff.gz 反查）。
     """
     chain_path = require_chain(source_genome, target_genome)
     gene_ids = dedupe(split_ids(gene_ids))

@@ -173,8 +173,9 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING('MySQL 中 GeneMaster 为空，跳过导入。'))
         else:
             processed = 0
-            qs = GeneMaster.objects.all().order_by('pk').only(
-                'id', 'geneid', 'genome_id', 'alias', 'created_at')
+            qs = GeneMaster.objects.select_related('genome').order_by('pk').only(
+                'id', 'geneid', 'genome_id', 'genome__name', 'alias',
+                'created_at')
             batch = []
             t0 = time.time()
             for obj in qs.iterator(chunk_size=batch_size):
@@ -184,7 +185,7 @@ class Command(BaseCommand):
                 batch.append({
                     'id': str(obj.id),
                     'geneid': obj.geneid,
-                    'genome_id': obj.genome_id,
+                    'genome_id': obj.genome.name,
                     'alias': obj.alias,  # 必须从 ORM 读（bulk_create 不会走 save）
                     'created_at': created_at_iso,
                 })

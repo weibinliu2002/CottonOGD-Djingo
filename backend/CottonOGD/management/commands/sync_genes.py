@@ -57,8 +57,9 @@ class Command(BaseCommand):
 
         # ------ 1) upsert 新增/更新 ------
         self.stdout.write(f'[1/2] 筛选 created_at > {last_created_at.isoformat()} 的 GeneMaster ...')
-        qs = GeneMaster.objects.filter(created_at__gt=last_created_at).order_by(
-            'created_at', 'pk').only('id', 'geneid', 'genome_id', 'alias', 'created_at')
+        qs = GeneMaster.objects.filter(created_at__gt=last_created_at).select_related(
+            'genome').order_by('created_at', 'pk').only(
+            'id', 'geneid', 'genome_id', 'genome__name', 'alias', 'created_at')
 
         batch = []
         for obj in qs.iterator(chunk_size=batch_size):
@@ -70,7 +71,7 @@ class Command(BaseCommand):
             batch.append({
                 'id': str(obj.id),
                 'geneid': obj.geneid,
-                'genome_id': obj.genome_id,
+                'genome_id': obj.genome.name,
                 'alias': obj.alias,
                 'created_at': created_at.isoformat() if created_at else None,
             })

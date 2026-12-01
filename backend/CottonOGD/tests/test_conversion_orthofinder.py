@@ -100,6 +100,26 @@ class ConversionPairsTests(TestCase):
                 'source_genome': 'A', 'target_genome': 'B', 'min_match': 'x',
             }, format='json'), code=40002)
 
+    def test_coordinate_min_match_nan_rejected(self):
+        with patch.object(service, 'discover_chains',
+                          return_value={('A', 'B'): '/tmp/x.chain'}), \
+                patch.object(service, 'crossmap_lib_available',
+                             return_value=True):
+            assert_error(self.client.post(f'{V1}/conversion/coordinate/', {
+                'source_genome': 'A', 'target_genome': 'B',
+                'min_match': 'nan',
+            }, format='json'), code=40002)
+
+    def test_coordinate_min_match_out_of_range_rejected(self):
+        with patch.object(service, 'discover_chains',
+                          return_value={('A', 'B'): '/tmp/x.chain'}), \
+                patch.object(service, 'crossmap_lib_available',
+                             return_value=True):
+            assert_error(self.client.post(f'{V1}/conversion/coordinate/', {
+                'source_genome': 'A', 'target_genome': 'B',
+                'min_map_ratio': '1.5',
+            }, format='json'), code=40002)
+
     def test_coordinate_invalid_region_reported_inline(self):
         with patch.object(service, 'discover_chains',
                           return_value={('A', 'B'): '/tmp/x.chain'}), \

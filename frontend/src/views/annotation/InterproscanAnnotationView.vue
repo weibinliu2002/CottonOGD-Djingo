@@ -189,7 +189,7 @@ type InterproscanRow = Record<string, any>
 /** 匹配列表（表格数据源，请求后赋值，useEnhancedTable 只初始化一次） */
 const matchItems = ref<InterproscanRow[]>([])
 
-const table = useEnhancedTable<InterproscanRow>(matchItems, {
+let table = useEnhancedTable<InterproscanRow>(matchItems, {
   pageSize: 10,
   pageSizes: [10, 25, 50],
   searchFields: ['analysis', 'signature_accession', 'signature_description',
@@ -236,9 +236,10 @@ const handleQuery = async () => {
     errorMessage.value = t('protein_id_required')
     return
   }
-  const params: Record<string, string> = {
-    protein_id: proteinId.value.trim(),
-  }
+  const input = proteinId.value.trim()
+  const params: Record<string, string> = input.includes('.')
+    ? { protein_id: input }
+    : { gene_id: input }
   if (analysisFilter.value) {
     params.analysis = analysisFilter.value
   }

@@ -1,7 +1,7 @@
 """基因组坐标相关查询服务（区域检索 / 基因分布）。
 
-收敛 views/genome_api.py，修正旧实现对已删除 ORM 字段 geneid_id 的引用：
-基因 ID 统一经 GeneMaster 映射到 db_id（gene_info.id_id）。
+收敛 views/genome_api.py。基因坐标直接来自 genemaster 的坐标列
+（server.genes.locations），不解析 GFF。
 """
 from __future__ import annotations
 
@@ -10,8 +10,12 @@ import re
 
 from CottonOGD.common.errors import InvalidValueError, NotFoundError, ValidationError
 from CottonOGD.common.ids import split_ids
-from CottonOGD.models import GeneMaster, Species_info, gene_info
+from CottonOGD.models import Species_info
 from CottonOGD.server.genes.id_resolver import normalize_input_id
+from CottonOGD.server.genes.locations import (
+    genes_in_region,
+    list_gene_rows,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,15 +31,11 @@ def require_genome(name: str):
     return genome
 
 
-def _geneid_map(db_ids: list[int]) -> dict[int, str]:
-    if not db_ids:
-        return {}
-    rows = GeneMaster.objects.filter(id__in=db_ids).values_list('id', 'geneid')
-    return dict(rows)
-
-
 def search_by_location(genome: str, region: str) -> dict:
-    """POST /v1/genome/location/ — 检索与区域重叠的基因（type='gene'）。"""
+    """POST /v1/genome/location/ — 检索与区域重叠的基因。
+
+    直接查 genemaster 坐标列（genome + chromosome + start 复合索引）。
+    """
     genome = require_genome(genome)
     region = (region or '').strip()
     if not region:
@@ -50,24 +50,15 @@ def search_by_location(genome: str, region: str) -> dict:
     if start < 1 or end < start:
         raise InvalidValueError('invalid region: require 1 <= start <= end')
 
-    rows = list(gene_info.objects.filter(
-        genome__name=genome,
-        seqid=seqid,
-        start__lte=end,
-        end__gte=start,
-        type='gene',
-    ).values('id_id', 'seqid', 'start', 'end', 'strand', 'type')
-        .order_by('start'))
-
-    geneids = _geneid_map([row['id_id'] for row in rows])
+    rows = genes_in_region(genome, seqid, start, end)
     genes = [{
-        'geneid_id': geneids.get(row['id_id'], ''),
+        'geneid_id': row['geneid'],
         'seqid': row['seqid'],
         'start': row['start'],
         'end': row['end'],
         'strand': row['strand'],
-        'type': row['type'],
-        'id_id': row['id_id'],
+        'type': 'gene',
+        'id_id': row['id'],
     } for row in rows]
 
     return {'region': region, 'genome': genome, 'genes': genes,
@@ -77,39 +68,28 @@ def search_by_location(genome: str, region: str) -> dict:
 def gene_distribution(genome: str, gene_ids=None) -> dict:
     """POST /v1/genome/distribution/ — 基因在染色体上的分布。
 
-    gene_ids 为空时统计全基因组基因。
+    基因坐标来自 genemaster 坐标列；gene_ids 为空时统计全基因组基因。
     """
     genome = require_genome(genome)
     raw_ids = split_ids(gene_ids)
 
+    rows = list_gene_rows(genome)
     if raw_ids:
-        normalized = list(dict.fromkeys(
-            normalize_input_id(gid) for gid in raw_ids))
-        db_ids = list(GeneMaster.objects.filter(
-            geneid__in=normalized, genome__name=genome,
-        ).values_list('id', flat=True))
-        rows = list(gene_info.objects.filter(
-            id_id__in=db_ids, type='gene',
-        ).values('id_id', 'seqid', 'start', 'end', 'strand'))
-        geneids = _geneid_map(db_ids)
-    else:
-        rows = list(gene_info.objects.filter(
-            genome__name=genome, type='gene',
-        ).values('id_id', 'seqid', 'start', 'end', 'strand'))
-        geneids = dict(GeneMaster.objects.filter(
-            genome__name=genome).values_list('id', 'geneid'))
+        wanted = {normalize_input_id(gid) for gid in raw_ids}
+        rows = [row for row in rows
+                if normalize_input_id(row.get('geneid') or '') in wanted]
 
     chr_distribution: dict[str, int] = {}
     gene_locations = []
     for row in rows:
-        chr_name = row['seqid'] or 'unknown'
+        chr_name = row.get('seqid') or 'unknown'
         chr_distribution[chr_name] = chr_distribution.get(chr_name, 0) + 1
         gene_locations.append({
-            'gene_id': geneids.get(row['id_id'], ''),
+            'gene_id': row.get('geneid') or '',
             'chr': chr_name,
-            'start': row['start'],
-            'end': row['end'],
-            'strand': row['strand'],
+            'start': row.get('start', 0),
+            'end': row.get('end', 0),
+            'strand': row.get('strand') or '.',
         })
 
     return {

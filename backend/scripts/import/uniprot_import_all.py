@@ -266,7 +266,7 @@ def main():
                 for row in cursor.fetchall():
                     tm_genes[row[0]] = row[1]
                 
-                cursor.execute("SELECT geneid, id FROM genemaster WHERE genome_id = %s", (species_name,))
+                cursor.execute("SELECT geneid, id FROM genemaster WHERE genome_id = %s", (species_id,))
                 for row in cursor.fetchall():
                     gm_genes[row[0]] = row[1]
             

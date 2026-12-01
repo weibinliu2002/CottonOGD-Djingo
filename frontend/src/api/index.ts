@@ -1487,7 +1487,8 @@ export function mapDictionarySource(source: string): string | null {
   const key = source?.toLowerCase()
   if (!key) return null
   if (key.includes('uniprot')) return 'uniprot'
-  if (key.includes('interpro')) return 'interproscan'
+  // gene_annotation_v2 中 InterProScan 来源名为 "domain"，统一映射到 interproscan 字典
+  if (key.includes('interpro') || key === 'domain') return 'interproscan'
   if (key.includes('eggnog')) return 'eggnog'
   return null
 }
@@ -2440,9 +2441,10 @@ export async function convertGeneIds(
 
 // ==================== 十五、eggNOG / InterProScan 功能注释 ====================
 
-/** eggNOG 注释查询（按 protein_id / query） */
+/** eggNOG 注释查询（按 protein_id / gene_id / query；后端从 v2 取 id，字典取描述） */
 export async function getEggnogAnnotation(params: {
   protein_id?: string
+  gene_id?: string
   query?: string
 }): Promise<ApiResult<Record<string, unknown>>> {
   try {
@@ -2475,9 +2477,10 @@ export async function getInterproscanProtein(params: {
   }
 }
 
-/** InterProScan 匹配列表（分页+按来源过滤） */
+/** InterProScan 匹配列表（分页+按来源过滤；protein_id/gene_id 均可定位） */
 export async function getInterproscanMatches(params: {
-  protein_id: string
+  protein_id?: string
+  gene_id?: string
   analysis?: string
   limit?: number
   offset?: number

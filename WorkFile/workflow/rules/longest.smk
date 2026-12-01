@@ -1,6 +1,12 @@
-"""Longest sequence per gene, using ~/bin/longest_protein_by_gene.py."""
+"""每个基因取最长序列，调用用户脚本 longest_protein_by_gene.py。
 
-_LONGEST_TOOL = TOOLS.get("longest_protein_by_gene", "/home/web/bin/longest_protein_by_gene.py")
+三个 rule 分别处理 pro / cds / mrna：
+  输入: sequences/{pro,cds,mrna}.fa + genes.fixed.gff
+  输出: longest/{pro,cds,mrna}_longest.fasta + 未映射清单 + stats.json
+可选 check_longest 汇总三者 ID 一致性。
+"""
+
+_LONGEST_TOOL = TOOLS["longest_protein_by_gene"]
 
 
 # Snakemake parses real rule blocks; the three runs are kept explicit so the DAG
@@ -19,7 +25,7 @@ rule longest_protein:
         python=PYTHON,
         script=os.path.join(BASE_DIR, "workflow", "scripts", "longest", "run_longest.py"),
         tool=_LONGEST_TOOL,
-        min_rate=config.get("longest", {}).get("min_mapping_rate", 0.0),
+        min_rate=config["longest"]["min_mapping_rate"],
     threads: 1
     resources:
         mem_mb=resource("default", "mem_mb") or 2000
@@ -95,7 +101,7 @@ rule longest_mrna:
         """
 
 
-if config.get("longest", {}).get("consistency_check", True):
+if config["longest"]["consistency_check"]:
     rule check_longest:
         input:
             pro=os.path.join(RESULTS_DIR, "{species}", "longest", "pro_longest.fasta"),

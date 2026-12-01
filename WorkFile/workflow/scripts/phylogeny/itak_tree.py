@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+"""按 iTAK 家族构建并运行 TF/TR/激酶系统发育树。
+
+流程：读取 iTAK 分类表与各基因组蛋白 FASTA → 按家族收集序列 →
+选择 MSA/trim/tree 方法与线程 → 逐任务生成树与汇总。
+
+配置来自同目录 ``itak_tree_config.json``；方法名与命令模板均在其中定义，
+本脚本按配置分发，不在代码中猜测缺失的方法。
+"""
 
 import argparse
 import csv
@@ -9,7 +17,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -406,21 +413,13 @@ def extract_family_fastas(
         "classification_filename"
     ]
 
-    kinase_classification_filename = input_cfg.get(
-        "kinase_classification_filename",
-        ""
-    )
+    kinase_classification_filename = input_cfg["kinase_classification_filename"]
 
     allowed_types = set(
         class_cfg["types"]
     )
 
-    exclude_families = set(
-        class_cfg.get(
-            "exclude_families",
-            []
-        )
-    )
+    exclude_families = set(class_cfg["exclude_families"])
 
     protein_id_column = class_cfg[
         "protein_id_column"
@@ -931,53 +930,22 @@ def build_all_genome_fastas(
 # Automatic method selection
 # ============================================================
 
-def choose_msa_method(
-    n_sequences,
-    config
-):
-
-    rules = config[
-        "automatic"
-    ]["msa"]
-
-    for rule in rules:
-
-        if n_sequences <= rule[
-            "max_sequences"
-        ]:
-
-            return (
-                rule["method"],
-                rule.get(
-                    "mode",
-                    None
-                )
-            )
-
-    return (
-        rules[-1]["method"],
-        rules[-1].get("mode")
-    )
+def choose_msa_method(n_sequences, config):
+    """按序列数选择 MSA 方法；配置必须覆盖所有序列数。"""
+    for rule in config["automatic"]["msa"]:
+        if n_sequences <= rule["max_sequences"]:
+            return rule["method"], rule.get("mode")
+    raise RuntimeError(
+        f"automatic.msa 未覆盖 {n_sequences} 条序列，请检查 itak_tree_config.json")
 
 
-def choose_tree_method(
-    n_sequences,
-    config
-):
-
-    rules = config[
-        "automatic"
-    ]["tree"]
-
-    for rule in rules:
-
-        if n_sequences <= rule[
-            "max_sequences"
-        ]:
-
+def choose_tree_method(n_sequences, config):
+    """按序列数选择建树方法；配置必须覆盖所有序列数。"""
+    for rule in config["automatic"]["tree"]:
+        if n_sequences <= rule["max_sequences"]:
             return rule["method"]
-
-    return rules[-1]["method"]
+    raise RuntimeError(
+        f"automatic.tree 未覆盖 {n_sequences} 条序列，请检查 itak_tree_config.json")
 
 
 # ============================================================
@@ -1345,15 +1313,7 @@ def process_phylogeny(
     # Trim
     # --------------------------------------------------------
 
-    trim_cfg = config.get(
-        "trim",
-        {}
-    )
-
-    trim_enabled = trim_cfg.get(
-        "enabled",
-        True
-    )
+    trim_enabled = config["trim"]["enabled"]
 
     use_alignment_for_tree = (
         alignment_output
@@ -1412,25 +1372,12 @@ def process_phylogeny(
             "runtime"
         ]
 
-        min_sites = runtime_cfg.get(
-            "min_trimmed_sites",
-            50
-        )
+        min_sites = runtime_cfg["min_trimmed_sites"]
+        min_retention = runtime_cfg["min_trimmed_retention"]
 
-        min_retention = runtime_cfg.get(
-            "min_trimmed_retention",
-            0.20
-        )
+        fail_on_overtrim = runtime_cfg["fail_on_overtrim"]
 
-        fail_on_overtrim = runtime_cfg.get(
-            "fail_on_overtrim",
-            False
-        )
-
-        fallback_to_untrimmed = runtime_cfg.get(
-            "fallback_to_untrimmed",
-            False
-        )
+        fallback_to_untrimmed = runtime_cfg["fallback_to_untrimmed"]
 
         overtrim = (
             trim_result["trimmed_sites"]
@@ -1732,15 +1679,8 @@ def run_tasks(
         "runtime"
     ]
 
-    min_alignment_sequences = runtime_cfg.get(
-        "min_sequences_for_alignment",
-        2
-    )
-
-    min_tree_sequences = runtime_cfg.get(
-        "min_sequences_for_tree",
-        4
-    )
+    min_alignment_sequences = runtime_cfg["min_sequences_for_alignment"]
+    min_tree_sequences = runtime_cfg["min_sequences_for_tree"]
 
     prepared_tasks = []
 
@@ -1929,55 +1869,19 @@ def run_tasks(
             **result
         }
 
-    with ThreadPoolExecutor(
-        max_workers=jobs
-    ) as executor:
+    with ThreadPoolExecutor(max_workers=jobs) as executor:
+        future_map = {executor.submit(worker, task): task for task in prepared_tasks}
 
-        future_map = {
-            executor.submit(
-                worker,
-                task
-            ): task
-            for task in prepared_tasks
-        }
-
-        for future in as_completed(
-            future_map
-        ):
-
-            task = future_map[
-                future
-            ]
-
+        for future in as_completed(future_map):
+            task = future_map[future]
+            label = f"{task['scope']} {task.get('genome', 'ALL')} {task['type']}/{task['family']}"
             try:
-
-                result = future.result()
-
-                results.append(
-                    result
-                )
-
-                print(
-                    f"\n[DONE] "
-                    f"{task['scope']} "
-                    f"{task.get('genome', 'ALL')} "
-                    f"{task['type']}/"
-                    f"{task['family']}"
-                )
-
-            except Exception as e:
-
-                print(
-                    f"\n[FAILED] "
-                    f"{task['scope']} "
-                    f"{task.get('genome', 'ALL')} "
-                    f"{task['type']}/"
-                    f"{task['family']}"
-                )
-
-                print(
-                    f"[ERROR] {e}"
-                )
+                results.append(future.result())
+                print(f"\n[DONE] {label}")
+            except Exception as exc:  # 单个家族失败立即终止，避免静默丢树
+                print(f"\n[FAILED] {label}")
+                print(f"[ERROR] {exc}")
+                raise
 
     return results
 
@@ -2284,13 +2188,7 @@ def main():
         else runtime_cfg["jobs"]
     )
 
-    force = (
-        args.force
-        or runtime_cfg.get(
-            "force",
-            False
-        )
-    )
+    force = args.force or runtime_cfg["force"]
 
     # --------------------------------------------------------
     # Check software

@@ -159,7 +159,7 @@ def step_d(index) -> None:
     """验证 filterableAttributes 生效。"""
     # 选一个基因数最多的物种做样本
     try:
-        row = (GeneMaster.objects.values('genome_id')
+        row = (GeneMaster.objects.values('genome__name')
                .annotate(cnt=Count('id')).order_by('-cnt')[:1])
         row = list(row)
     except Exception as exc:
@@ -168,7 +168,7 @@ def step_d(index) -> None:
     if not row:
         print('[STEP D] SKIP (MySQL 空表)')
         return
-    species = row[0]['genome_id']
+    species = row[0]['genome__name']
     # 转义 filter
     escaped = str(species).replace('\\', '\\\\').replace('"', '\\"')
     flt = f'genome_id = "{escaped}"'

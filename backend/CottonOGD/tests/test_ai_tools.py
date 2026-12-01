@@ -15,7 +15,7 @@ from rest_framework.test import APIClient
 
 from CottonOGD.common.tooling import ToolContext
 from CottonOGD.models import (
-    GeneMaster, Species_info, gene_info,
+    GeneMaster, Species_info,
 )
 from CottonOGD.server.ai.registry import execute_tool, tool_names, tool_specs
 from CottonOGD.tests.helpers import assert_error, assert_ok
@@ -55,10 +55,6 @@ class ExecuteToolTests(TestCase):
         gm = GeneMaster.objects.create(geneid='Gh_A01G000100', genome=self.sp)
         GeneMaster.objects.filter(pk=gm.pk).update(
             alias='GenomeA_Gh_A01G000100')
-        gene_info.objects.create(
-            id_id=gm.pk, genome=self.sp, seqid='A01', source='test',
-            type='gene', start=100, end=500, strand='+', phase='.',
-            value='')
 
     def test_unknown_tool(self):
         result, elapsed = execute_tool('does_not_exist', {}, ctx=ToolContext())
@@ -71,10 +67,20 @@ class ExecuteToolTests(TestCase):
         self.assertIn('JSON', result['message'])
 
     def test_region_search_hit(self):
-        result, _ = execute_tool(
-            'search_gene',
-            {'chrom': 'A01', 'start': 50, 'end': 200},
-            ctx=ToolContext())
+        # 区间检索走 genemaster 坐标列，这里 mock 数据层返回命中行
+        region_row = {
+            'id': 1, 'geneid': 'Gh_A01G000100', 'alias': '', 'seqid': 'A01',
+            'start': 100, 'end': 500, 'strand': '+',
+            'genome_name': 'GenomeA',
+        }
+        with patch(
+                'CottonOGD.server.genes.locations.genes_in_region_all',
+                return_value=[region_row]):
+            result, _ = execute_tool(
+                'search_gene',
+                {'genome': 'GenomeA', 'chrom': 'A01',
+                 'start': 50, 'end': 200},
+                ctx=ToolContext())
         # 命中 Gh_A01G000100（100-500 与 50-200 重叠）
         self.assertNotIn('error', result, result)
         self.assertEqual(result['match_type'], 'region')

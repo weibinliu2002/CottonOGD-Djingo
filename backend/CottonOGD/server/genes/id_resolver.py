@@ -84,7 +84,7 @@ def db_fallback(input_ids: list[str], genome_id: str | None = None) -> list[int]
         return []
     qs = GeneMaster.objects.filter(query)
     if genome_id:
-        qs = qs.filter(genome_id=genome_id)
+        qs = qs.filter(genome__name=genome_id)
     return list(dict.fromkeys(qs.values_list('id', flat=True)[:100]))
 
 

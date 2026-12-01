@@ -1,4 +1,9 @@
-"""OrthoFinder placeholder (disabled by default).
+"""OrthoFinder 占位流程（默认关闭）。
+
+prepare_orthofinder_inputs: 输入各 genome 的 longest/pro_longest.fasta；
+                            输出 results/orthofinder/input/。
+orthofinder: 输入上述目录；输出 results/orthofinder/{results,orthofinder.done}。
+
 
 The I/O contract is fixed now so enabling this branch later needs no changes
 elsewhere:
@@ -43,7 +48,7 @@ rule orthofinder:
         done=os.path.join(RESULTS_ROOT, "orthofinder", "orthofinder.done"),
     params:
         outdir=os.path.join(RESULTS_ROOT, "orthofinder", "results"),
-        orthofinder=TOOLS.get("orthofinder", "orthofinder"),
+        orthofinder=TOOLS["orthofinder"],
         threads=module_opt("orthofinder", "threads", 32),
         search=module_opt("orthofinder", "search", "diamond"),
     threads: module_opt("orthofinder", "threads", 32)

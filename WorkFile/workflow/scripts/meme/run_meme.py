@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Run MEME (and MAST) for one sequence group and write machine-readable metrics.
+"""运行单个序列分组的 MEME（可选 MAST），写出机器可读指标。
 
-The raw MEME/MAST outputs are kept under ``<outdir>/raw`` and ``<outdir>/mast``.
-Only ``metrics.json`` and the ``meme.done`` sentinel are consumed downstream.
+原始输出保留在 ``<outdir>/raw`` 与 ``<outdir>/mast``；下游只消费
+``metrics.json`` 和 ``meme.done``。
 
-MEME 5.5.9 in this environment was compiled with a different installation
-prefix, so ``MEME_DATA_DIR`` must point at the suite's ``etc`` directory (the
-prior libraries live there).  The HTML helper is unavailable with the bundled
-Perl, which makes MEME exit non-zero *after* it has written a valid
-``meme.xml``; a non-zero exit is therefore accepted when the XML parses.
+环境说明：MEME 5.5.9 需设置 ``MEME_DATA_DIR`` 指向 suite 的 ``etc`` 目录；
+其 HTML helper 在当前 Perl 环境下不可用，MEME 常在写完有效 ``meme.xml`` 后
+以非零退出。本脚本在 XML 可解析时接受该情况，并把真实 exit_code 写入
+metrics。
 """
-from __future__ import annotations
 
 import argparse
 import json
@@ -44,6 +42,7 @@ def count_fasta(path: str) -> tuple[int, int]:
 
 
 def _floats(element, key, default=None):
+    """XML 属性转 float；属性缺失/非法返回 default（MEME XML 常缺可选属性）。"""
     value = element.get(key)
     if value in (None, ""):
         return default
@@ -314,7 +313,7 @@ def _write_metrics(out: str, metrics: dict) -> None:
         fh.write("\n")
     os.replace(tmp, path)
     with open(os.path.join(out, "meme.done"), "w", encoding="utf-8") as fh:
-        fh.write(f"{metrics.get('status', STATUS_FAILED)}\n")
+        fh.write(f"{metrics['status']}\n")
 
 
 def main() -> int:
@@ -352,7 +351,7 @@ def main() -> int:
 
     metrics = run(args)
     log(f"[meme] {metrics['group_id']}: {metrics['status']} "
-        f"({metrics.get('meme', {}).get('motif_count', 0)} motifs, "
+        f"({metrics['meme']['motif_count']} motifs, "
         f"{metrics['sequences']} sequences)")
     if args.strict and metrics["status"] in (STATUS_FAILED,):
         return 1

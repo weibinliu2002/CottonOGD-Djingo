@@ -134,7 +134,10 @@ class GenomeGenesetCache(CacheModelBase):
         logger.info(f"正在构建基因组: {genome_name}")
         
         # 1. 获取 id_id 到 geneid 的映射及背景基因
-        cursor.execute("SELECT id, geneid FROM genemaster WHERE genome_id = %s", [genome_name])
+        cursor.execute(
+            "SELECT gm.id, gm.geneid FROM genemaster gm "
+            "JOIN species s ON s.id = gm.genome_id WHERE s.name = %s",
+            [genome_name])
         id_to_geneid = {}
         background_genes = set()
         for pk, geneid in cursor.fetchall():
@@ -149,7 +152,8 @@ class GenomeGenesetCache(CacheModelBase):
             SELECT gg.id_id, gg.go_id 
             FROM gene_go gg
             JOIN genemaster gm ON gg.id_id = gm.id
-            WHERE gm.genome_id = %s AND gg.go_id IS NOT NULL
+            JOIN species s ON s.id = gm.genome_id
+            WHERE s.name = %s AND gg.go_id IS NOT NULL
         """, [genome_name])
         
         go2ids_direct = defaultdict(set)
@@ -207,7 +211,8 @@ class GenomeGenesetCache(CacheModelBase):
             SELECT gk.id_id, gk.kegg_id 
             FROM gene_kegg gk
             JOIN genemaster gm ON gk.id_id = gm.id
-            WHERE gm.genome_id = %s AND gk.kegg_id IS NOT NULL
+            JOIN species s ON s.id = gm.genome_id
+            WHERE s.name = %s AND gk.kegg_id IS NOT NULL
         """, [genome_name])
         
         gene2kos = defaultdict(set)

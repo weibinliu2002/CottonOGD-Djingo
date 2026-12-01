@@ -1,4 +1,4 @@
-"""Batch summary report across all selected species."""
+"""跨基因组汇总报表。"""
 
 
 def _report_inputs(wildcards):
@@ -6,7 +6,7 @@ def _report_inputs(wildcards):
     for sample in SAMPLES:
         sid = sample["id"]
         items.append(os.path.join(RESULTS_DIR, sid, "qc", "qc_report.yaml"))
-        if config.get("upload", {}).get("enabled", True):
+        if config["upload"]["enabled"]:
             items.append(os.path.join(RESULTS_DIR, sid, "upload", "upload.done"))
         if module_enabled("jbrowse"):
             items.append(os.path.join(RESULTS_DIR, sid, "jbrowse", "jbrowse.done"))
@@ -18,6 +18,11 @@ def _report_inputs(wildcards):
 
 
 rule aggregate_report:
+    """汇总所有选中物种的 QC/上传/JBrowse/BLAST 状态。
+
+    输入: _report_inputs（各物种 qc_report.yaml 与已启用的产物 sentinel）。
+    输出: results/summary.tsv + summary.html。
+    """
     input:
         report_files=_report_inputs,
     output:

@@ -1,4 +1,4 @@
-"""Upload results to MySQL (dry-run by default)."""
+"""入库 MySQL（默认 dry-run，不写数据库）。"""
 
 
 def _upload_inputs(wildcards):
@@ -6,7 +6,7 @@ def _upload_inputs(wildcards):
         os.path.join(RESULTS_DIR, wildcards.species, "qc", "qc_report.yaml"),
         os.path.join(RESULTS_DIR, wildcards.species, "publish", "publish.done"),
     ]
-    fa = config.get("modules", {}).get("functional_annotation", {})
+    fa = config["modules"]["functional_annotation"]
     if fa.get("enabled", True) and fa.get("eggnog", True):
         base = os.path.join(RESULTS_DIR, wildcards.species, "annotation", "eggnog")
         items += [os.path.join(base, "GOannotation.tsv"), os.path.join(base, "KOannotation.tsv"),
@@ -24,8 +24,13 @@ def _upload_inputs(wildcards):
     return items
 
 
-if config.get("upload", {}).get("enabled", True):
+if config["upload"]["enabled"]:
     rule upload_to_db:
+        """把单物种结果写入 MySQL。
+
+        输入: qc_report、publish 标记、已启用的注释产物、metadata、genome、gff。
+        输出: upload/upload_report.json + upload.done。
+        """
         input:
             upload_files=_upload_inputs,
             metadata=lambda w: spath(w, "metadata"),
@@ -40,9 +45,9 @@ if config.get("upload", {}).get("enabled", True):
             config=CONFIG_FILE,
             samples=(f"--samples {SAMPLES_FILE}" if os.path.exists(SAMPLES_FILE) else ""),
             results_dir=RESULTS_DIR,
-            apply="--apply --yes" if not config.get("upload", {}).get("dry_run", True) else "--dry-run",
-            policy=config.get("upload", {}).get("conflict_policy", "skip"),
-            verbose="--verbose" if config.get("upload", {}).get("verbose", False) else "",
+            apply="--apply --yes" if not config["upload"]["dry_run"] else "--dry-run",
+            policy=config["upload"]["conflict_policy"],
+            verbose="--verbose" if config["upload"]["verbose"] else "",
         threads: 1
         resources:
             mem_mb=resource("qc", "mem_mb") or 8000

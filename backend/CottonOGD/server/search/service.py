@@ -191,49 +191,34 @@ def parse_region(region=None, chrom=None, start=None, end=None):
 def search_genes_by_region(*, region=None, chrom=None, start=None, end=None,
                            genome_id=None, limit: int = 20,
                            offset: int = 0) -> dict:
-    """按基因组区间检索基因（gene_info 重叠查询，与 ID 检索共用响应结构）。
+    """按基因组区间检索基因（genemaster 坐标列，与 ID 检索共用响应结构）。
 
     返回的每条命中带 ``match_type='region'`` 及 chr/start/end/strand，
-    便于前端直接定位；``genome_id`` 为空时跨全部基因组检索。
+    便于前端直接定位；``genome_id`` 为空时检索全部有坐标的基因组。
     """
-    from CottonOGD.models import GeneMaster, gene_info
+    from CottonOGD.server.genes.locations import genes_in_region_all
 
     chrom, start, end = parse_region(region, chrom, start, end)
     genome_id = (genome_id or '').strip() or None
 
-    qs = gene_info.objects.filter(
-        type='gene', seqid=chrom, start__lte=end, end__gte=start)
-    if genome_id:
-        qs = qs.filter(genome__name=genome_id)
-    total = qs.count()
-    rows = list(qs.order_by('genome__name', 'start', 'id').values(
-        'id_id', 'seqid', 'start', 'end', 'strand', 'genome__name'
-    )[offset:offset + limit])
+    rows = genes_in_region_all(chrom, start, end, genome_id)
 
-    meta = {}
-    if rows:
-        meta = {row['id']: row for row in GeneMaster.objects.filter(
-            id__in={r['id_id'] for r in rows}
-        ).values('id', 'geneid', 'alias')}
-
-    results = []
-    for row in rows:
-        gene = meta.get(row['id_id']) or {}
-        results.append({
-            'id': gene.get('id', row['id_id']),
-            'geneid': gene.get('geneid', ''),
-            'alias': gene.get('alias', ''),
-            'genome_id': row['genome__name'],
-            'highlighted': {},
-            'match_type': 'region',
-            'chr': row['seqid'],
-            'start': row['start'],
-            'end': row['end'],
-            'strand': row['strand'],
-        })
+    results = [{
+        'id': row['id'],
+        'geneid': row['geneid'],
+        'alias': row['alias'],
+        'genome_id': row['genome_name'],
+        'highlighted': {},
+        'match_type': 'region',
+        'chr': row['seqid'] or chrom,
+        'start': row['start'],
+        'end': row['end'],
+        'strand': row['strand'] if row['strand'] != '.' else '',
+    } for row in rows]
+    total = len(results)
 
     return {
-        'results': results,
+        'results': results[offset:offset + limit],
         'total': total,
         'processing_time': 0,
         'region': {'chr': chrom, 'start': start, 'end': end},

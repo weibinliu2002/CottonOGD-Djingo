@@ -1,4 +1,8 @@
-"""Genome size, LAI/LTR and BUSCO QC."""
+"""QC：基因组大小、组装连续性（assembly-stats）、LAI/LTR、BUSCO。
+
+qc_completed（samples.yaml）里已记录的指标会跳过对应重算规则，由
+aggregate_report.py 从 metadata.existing_qc 回填。
+"""
 
 
 def _qc_inputs(wildcards):
@@ -13,9 +17,9 @@ def _qc_inputs(wildcards):
     items = [os.path.join(RESULTS_DIR, wildcards.species, "validated", "validation.json")]
     if "genome_size" not in done:
         items.append(os.path.join(RESULTS_DIR, wildcards.species, "qc", "genome_size.json"))
-    if config.get("qc", {}).get("lai", {}).get("enabled", True) and "lai" not in done:
+    if config["qc"]["lai"]["enabled"] and "lai" not in done:
         items.append(os.path.join(RESULTS_DIR, wildcards.species, "qc", "lai.json"))
-    if config.get("qc", {}).get("busco", {}).get("enabled", True) and "busco" not in done:
+    if config["qc"]["busco"]["enabled"] and "busco" not in done:
         items.append(os.path.join(RESULTS_DIR, wildcards.species, "qc", "busco.json"))
     if module_enabled("te"):
         items.append(os.path.join(RESULTS_DIR, wildcards.species, "qc", "te.json"))
@@ -25,14 +29,12 @@ def _qc_inputs(wildcards):
     return items
 
 rule calc_genome_size:
-    """Genome size = assembly_stats.total_length (reused, no 2nd FASTA scan).
+    """基因组大小。
 
-    Reads the values from the precomputed assembly_stats.json instead of scanning
-    the genome FASTA a second time. Runs after calc_assembly_stats so the stats
-    file is always present. Falls back to a FASTA scan only if it is missing.
+    输入: qc/assembly_stats.json（calc_assembly_stats 已扫描过 FASTA）。
+    输出: qc/genome_size.json（genome_size=total_length，sequence_count=number）。
     """
     input:
-        genome=lambda w: spath(w, "genome"),
         stats=os.path.join(RESULTS_DIR, "{species}", "qc", "assembly_stats.json"),
     output:
         json=os.path.join(RESULTS_DIR, "{species}", "qc", "genome_size.json"),
@@ -46,17 +48,15 @@ rule calc_genome_size:
         """
         set -euo pipefail
         mkdir -p "$(dirname {output.json})"
-        {params.python} {params.script} --genome {input.genome} \
-            --stats {input.stats} --out {output.json}
+        {params.python} {params.script} --stats {input.stats} --out {output.json}
         """
 
 
 rule calc_assembly_stats:
-    """Run assembly-stats for per-assembly contiguity metrics (N50, etc.).
+    """组装连续性指标。
 
-    Always runs (no MySQL-backed equivalent) so the values are present in the
-    QC report for every genome. Skipping is controlled by samples.yaml
-    ``qc_completed`` like the other metrics.
+    输入: genome FASTA。
+    输出: qc/assembly_stats.json（total_length/number/N50/longest 等）。
     """
     input:
         genome=lambda w: spath(w, "genome"),
@@ -65,7 +65,7 @@ rule calc_assembly_stats:
     params:
         python=PYTHON,
         script=os.path.join(BASE_DIR, "workflow", "scripts", "qc", "calc_assembly_stats.py"),
-        assembly_stats=TOOLS.get("assembly_stats", "assembly-stats"),
+        assembly_stats=TOOLS["assembly_stats"],
     threads: 1
     resources:
         mem_mb=resource("qc", "mem_mb") or 8000
@@ -78,8 +78,13 @@ rule calc_assembly_stats:
         """
 
 
-if config.get("qc", {}).get("lai", {}).get("enabled", True):
+if config["qc"]["lai"]["enabled"]:
     rule prepare_lai_genome:
+        """把 genome 的 seqid 重命名为 seq1..seqN。
+
+        输入: genome FASTA。
+        输出: lai/genome.renamed.fa + lai/id_map.tsv。
+        """
         input:
             genome=lambda w: spath(w, "genome"),
         output:
@@ -100,6 +105,11 @@ if config.get("qc", {}).get("lai", {}).get("enabled", True):
             """
 
     rule ltr_annotation:
+        """LTR 注释（LTR_FINDER_parallel + gt + LTR_retriever）。
+
+        输入: lai/genome.renamed.fa。
+        输出: lai/ 下的 rawLTR.scn / pass.list / .out。
+        """
         input:
             genome=os.path.join(RESULTS_DIR, "{species}", "lai", "genome.renamed.fa"),
         output:
@@ -109,15 +119,15 @@ if config.get("qc", {}).get("lai", {}).get("enabled", True):
         params:
             outdir=os.path.join(RESULTS_DIR, "{species}", "lai"),
             prefix="{species}",
-            ltr_finder_threads=config.get("qc", {}).get("lai", {}).get("ltr_finder_threads", 7),
-            ltr_retriever_threads=config.get("qc", {}).get("lai", {}).get("ltr_retriever_threads", 35),
-            size=config.get("qc", {}).get("lai", {}).get("ltr_finder_size", 1000000),
-            time=config.get("qc", {}).get("lai", {}).get("ltr_finder_time", 300),
-            ltr_finder=TOOLS.get("ltr_finder_parallel", "LTR_FINDER_parallel"),
-            gt=TOOLS.get("gt", "gt"),
-            ltr_retriever=TOOLS.get("ltr_retriever", "LTR_retriever"),
+            ltr_finder_threads=config["qc"]["lai"]["ltr_finder_threads"],
+            ltr_retriever_threads=config["qc"]["lai"]["ltr_retriever_threads"],
+            size=config["qc"]["lai"]["ltr_finder_size"],
+            time=config["qc"]["lai"]["ltr_finder_time"],
+            ltr_finder=TOOLS["ltr_finder_parallel"],
+            gt=TOOLS["gt"],
+            ltr_retriever=TOOLS["ltr_retriever"],
             script=os.path.join(BASE_DIR, "workflow", "scripts", "qc", "run_ltr.sh"),
-        threads: config.get("qc", {}).get("lai", {}).get("ltr_finder_threads", 7)
+        threads: config["qc"]["lai"]["ltr_finder_threads"]
         resources:
             mem_mb=resource("ltr", "mem_mb") or 32000
         shell:
@@ -130,6 +140,11 @@ if config.get("qc", {}).get("lai", {}).get("enabled", True):
             """
 
     rule run_lai:
+        """计算 LAI 指数。
+
+        输入: LTR 产物（pass.list、.out）。
+        输出: lai/{species}.out.LAI。
+        """
         input:
             pass_list=os.path.join(RESULTS_DIR, "{species}", "lai", "genome.renamed.fa.pass.list"),
             out=os.path.join(RESULTS_DIR, "{species}", "lai", "genome.renamed.fa.out"),
@@ -139,10 +154,10 @@ if config.get("qc", {}).get("lai", {}).get("enabled", True):
             outdir=os.path.join(RESULTS_DIR, "{species}", "lai"),
             prefix="{species}",
             genome=os.path.join(RESULTS_DIR, "{species}", "lai", "genome.renamed.fa"),
-            threads=config.get("qc", {}).get("lai", {}).get("lai_threads", 20),
-            lai=TOOLS.get("lai", "LAI"),
+            threads=config["qc"]["lai"]["lai_threads"],
+            lai=TOOLS["lai"],
             script=os.path.join(BASE_DIR, "workflow", "scripts", "qc", "run_lai.sh"),
-        threads: config.get("qc", {}).get("lai", {}).get("lai_threads", 20)
+        threads: config["qc"]["lai"]["lai_threads"]
         resources:
             mem_mb=resource("lai", "mem_mb") or 32000
         shell:
@@ -153,6 +168,11 @@ if config.get("qc", {}).get("lai", {}).get("enabled", True):
             """
 
     rule parse_lai:
+        """解析 LAI 输出。
+
+        输入: lai/{species}.out.LAI。
+        输出: qc/lai.json。
+        """
         input:
             lai=os.path.join(RESULTS_DIR, "{species}", "lai", "{species}.out.LAI"),
         output:
@@ -170,22 +190,27 @@ if config.get("qc", {}).get("lai", {}).get("enabled", True):
             """
 
 
-if config.get("qc", {}).get("busco", {}).get("enabled", True):
+if config["qc"]["busco"]["enabled"]:
     rule run_busco:
+        """BUSCO 蛋白模式评估。
+
+        输入: longest/pro_longest.fasta。
+        输出: busco/{species}/（BUSCO 结果目录）。
+        """
         input:
             proteins=os.path.join(RESULTS_DIR, "{species}", "longest", "pro_longest.fasta"),
         output:
             outdir=directory(os.path.join(RESULTS_DIR, "{species}", "busco", "{species}")),
         params:
-            busco=TOOLS.get("busco", "busco"),
+            busco=TOOLS["busco"],
             lineage=os.path.join(
-                TOOLS.get("busco_lineage_dir", ""),
-                config.get("qc", {}).get("busco", {}).get("lineage", "eudicots_odb10"),
+                TOOLS["busco_lineage_dir"],
+                config["qc"]["busco"]["lineage"],
             ),
-            augustus=config.get("qc", {}).get("busco", {}).get("augustus_species", "Arabidopsis"),
+            augustus=config["qc"]["busco"]["augustus_species"],
             prefix="{species}",
             script=os.path.join(BASE_DIR, "workflow", "scripts", "qc", "run_busco.sh"),
-        threads: config.get("qc", {}).get("busco", {}).get("threads", 10)
+        threads: config["qc"]["busco"]["threads"]
         resources:
             mem_mb=resource("busco", "mem_mb") or 16000
         shell:
@@ -196,6 +221,11 @@ if config.get("qc", {}).get("busco", {}).get("enabled", True):
             """
 
     rule parse_busco:
+        """解析 BUSCO short_summary。
+
+        输入: busco/{species}/ 结果目录。
+        输出: qc/busco.json。
+        """
         input:
             outdir=os.path.join(RESULTS_DIR, "{species}", "busco", "{species}"),
         output:
@@ -203,7 +233,7 @@ if config.get("qc", {}).get("busco", {}).get("enabled", True):
         params:
             python=PYTHON,
             script=os.path.join(BASE_DIR, "workflow", "scripts", "qc", "parse_busco.py"),
-            lineage=config.get("qc", {}).get("busco", {}).get("lineage", "eudicots_odb10"),
+            lineage=config["qc"]["busco"]["lineage"],
         threads: 1
         resources:
             mem_mb=resource("qc", "mem_mb") or 8000
@@ -215,6 +245,11 @@ if config.get("qc", {}).get("busco", {}).get("enabled", True):
             """
 
 rule qc_report:
+    """汇总 QC。
+
+    输入: 实际存在的各 qc/*.json（_qc_inputs 按 qc_completed 过滤）+ metadata.yaml。
+    输出: qc/qc_report.yaml + qc_report.json。
+    """
     input:
         qc_files=_qc_inputs,
         metadata=lambda w: spath(w, "metadata"),

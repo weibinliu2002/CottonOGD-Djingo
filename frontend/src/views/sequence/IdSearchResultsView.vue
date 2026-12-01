@@ -242,6 +242,20 @@
             <el-table-column prop="strand" label="Strand" min-width="50" />
             <el-table-column prop="phase" label="Phase" min-width="50" />
             <el-table-column prop="attributes" label="Attributes" min-width="200" />
+            <!-- 下载本 feature 的基因组序列（按坐标，调用后端 region_sequence，文件名为基因_类型——起始终止位置） -->
+            <el-table-column label="Download sequence" min-width="130" width="180">
+              <template #default="scope">
+                <el-button
+                  size="small"
+                  type="primary"
+                  plain
+                  :disabled="!scope.row.genome || !scope.row.seqid || scope.row.start === undefined || scope.row.end === undefined"
+                  @click="downloadFeatureSequence(scope.row)"
+                >
+                  {{ t('gff_download_sequence') }}
+                </el-button>
+              </template>
+            </el-table-column>
           </el-table>
           <el-pagination
             v-model:current-page="currentPage"
@@ -630,11 +644,11 @@
                 <span v-else>{{ scope.row.annotation || '-' }}</span>
               </template>
             </el-table-column>
-            <!-- InterProScan 结构示意图（按来源分色区间，真实 Start/Stop） -->
-            <el-table-column v-if="scope.row.sourceType === 'InterProScan'" label="Structure" min-width="340">
+            <!-- InterProScan 结构示意图（按来源分色区间，真实 Start/Stop）；仅在 InterProScan 行且有坐标时渲染 -->
+            <el-table-column label="Structure" min-width="340">
               <template #default="scope">
                 <div
-                  v-if="scope.row.structureData && scope.row.structureData.length"
+                  v-if="scope.row.sourceType === 'InterProScan' && scope.row.structureData && scope.row.structureData.length"
                   class="interprostructure"
                   :style="{ width: '100%' }"
                 >
@@ -686,10 +700,10 @@
                     </span>
                   </div>
                 </div>
-                <span v-else class="text-muted">No structure diagram for this match.</span>
+                <span v-else-if="scope.row.sourceType === 'InterProScan'" class="text-muted">{{ t('interproscan_no_coordinate') }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="Detail" min-width="0">
+            <el-table-column label="Detail" min-width="90">
               <template #default="scope">
                 <el-button
                   size="small"
@@ -708,6 +722,60 @@
         </div>
       </el-card>
     </div>
+
+    <!-- InterProScan / 注释详情展开对话框（只读展示该行全部字段，不改动分析流程） -->
+    <el-dialog
+      v-model="interproscanDetailVisible"
+      :title="t('interproscan_detail_title')"
+      width="640px"
+      append-to-body
+    >
+      <div v-if="interproscanDetailSelected" class="interproscan-detail-body">
+        <div class="interproscan-detail-row">
+          <span class="interproscan-detail-label">Source</span>
+          <span>{{ interproscanDetailSelected.analysis || interproscanDetailSelected.sourceType || '-' }}</span>
+        </div>
+        <div class="interproscan-detail-row">
+          <span class="interproscan-detail-label">Annotation ID</span>
+          <span>{{ interproscanDetailSelected.annotation_id || '-' }}</span>
+        </div>
+        <div class="interproscan-detail-row">
+          <span class="interproscan-detail-label">Annotation</span>
+          <span>{{ interproscanDetailSelected.annotation || dictText(interproscanDetailSelected) || '-' }}</span>
+        </div>
+        <div v-if="interproscanDetailSelected.interpro_accession" class="interproscan-detail-row">
+          <span class="interproscan-detail-label">InterPro ID</span>
+          <span>{{ interproscanDetailSelected.interpro_accession }}</span>
+        </div>
+        <div v-if="interproscanDetailSelected.interpro_desc" class="interproscan-detail-row">
+          <span class="interproscan-detail-label">InterPro desc</span>
+          <span>{{ interproscanDetailSelected.interpro_desc }}</span>
+        </div>
+        <div v-if="interproscanDetailSelected.query" class="interproscan-detail-row">
+          <span class="interproscan-detail-label">eggNOG query</span>
+          <span>{{ interproscanDetailSelected.query }}</span>
+        </div>
+        <div v-if="interproscanDetailSelected.evalue != null" class="interproscan-detail-row">
+          <span class="interproscan-detail-label">E-value</span>
+          <span>{{ interproscanDetailSelected.evalue }}</span>
+        </div>
+        <div v-if="interproscanDetailSelected.score != null" class="interproscan-detail-row">
+          <span class="interproscan-detail-label">Score</span>
+          <span>{{ interproscanDetailSelected.score }}</span>
+        </div>
+        <div v-if="interproscanDetailSelected.start != null" class="interproscan-detail-row">
+          <span class="interproscan-detail-label">Start–Stop</span>
+          <span>{{ interproscanDetailSelected.start }}–{{ interproscanDetailSelected.stop }}</span>
+        </div>
+        <div v-if="interproscanDetailSelected.extra" class="interproscan-detail-row">
+          <span class="interproscan-detail-label">Raw extra</span>
+          <span class="interproscan-detail-mono">{{ JSON.stringify(interproscanDetailSelected.extra) }}</span>
+        </div>
+      </div>
+      <template #footer>
+        <el-button size="default" @click="interproscanDetailVisible = false">{{ t('close') }}</el-button>
+      </template>
+    </el-dialog>
     
     <!-- 序列弹窗组件 -->
     <sequence-modal
@@ -742,9 +810,7 @@ import {
   getSyntenyPairs,
   getOrthologByGene,
   resolveOrthoGeneId,
-  getEggnogAnnotation,
   getGeneInterproscanMatches,
-  getInterproscanAnalyses,
   type MicrosyntenyResult,
   type OrthologOrthogroup,
   type DictionaryEntry,
@@ -781,6 +847,10 @@ interface Annotation {
   analysis?: string
   /** InterProScan：Analysis 展示分类 */
   analysisClass?: string
+  /** InterProScan：InterPro accession（ipr_id） */
+  interpro_accession?: string
+  /** InterProScan：InterPro 描述（ipr_desc） */
+  interpro_desc?: string
   /** InterProScan：真实起始/终止坐标 */
   start?: number | string
   stop?: number | string
@@ -836,6 +906,10 @@ interface GffItem {
   strand?: string
   phase?: string
   attributes?: string
+  /** 基因 ID（geneid，含版本后缀；用于文件名取"基因"部分，缺省用 seqid） */
+  geneid?: string
+  /** 基因组名（region_sequence API 需要） */
+  genome?: string
 }
 
 interface Result {
@@ -870,15 +944,13 @@ const navigationStore = useNavigationStore()
 const result = ref<Result | null>(null)
 const hasFetched = ref(false)
 const annotations = ref<Record<string, Annotation[]>>({})
-// InterProScan / eggNOG 基因级统一展示状态
-const interproscanLoading = ref(false)
-const eggnogLoading = ref(false)
-const interproscanAnalyses = ref<{ analysis: string; class: string; class_key: string; sources: string[] }[]>([])
-const analysisFilter = ref('')
-const eggnogRows = ref<Annotation[]>([])
-// 基因级 InterProScan 只读查询缓存（按 gene_id 键控，不同基因关联独立）
+// 基因级 InterProScan / eggNOG 统一展示状态（只读查询，按 gene_id 缓存，不同基因关联独立）
 const geneInterproscanCache = ref<Record<string, any>>({})
 const geneInterproscanFailed = ref<Record<string, string>>({})
+const interproscanDetailRows = ref<any[]>([])
+const interproscanStructureData = ref<InterProscanStructureData[]>([])
+const selectedDetailRowKey = ref('')
+const analysisFilter = ref('')
 
 const jbrowse_url = ref('')
 const isLoading = ref(false)
@@ -1273,9 +1345,21 @@ const sourceFilterOptions = [
   { value: 'UniProt', label: 'UniProt' },
   { value: 'Other', label: 'Other sources' },
 ]
-// InterProScan 按 Analysis 具体库名筛选（任务六：InterProScan 可按来源过滤）
-const analysisFilter = ref('')
-const analysisFilterOptions = ref<{ value: string; label: string }[]>([])
+
+// InterProScan 按 Analysis 具体库名筛选：选项由当前基因实际命中的成员库动态生成
+// （Pfam/SMART/CDD/PANTHER/MobiDB-lite/...，保留 17 种成员库语义，不同 DB 分开展示）
+const analysisFilterOptions = computed(() => {
+  const dbs = new Set<string>()
+  Object.entries(annotations.value).forEach(([sourceType, list]) => {
+    if (sourceType === 'GO_annotation' || sourceType === 'KEGG_annotation') return
+    ;(list || []).forEach(row => {
+      if ((row.sourceType || '').toLowerCase() === 'interproscan' && row.analysis) {
+        dbs.add(row.analysis)
+      }
+    })
+  })
+  return Array.from(dbs).sort().map(db => ({ value: db, label: db }))
+})
 
 function filterAnnotationRows<T extends Record<string, any>>(rows: T[], keyword: string): T[] {
   const q = keyword.trim().toLowerCase()
@@ -1332,8 +1416,6 @@ const otherAnnotationRows = computed(() => {
   })
   return rows
 })
-
-const filteredOtherAnnotationRows = computed(() => filterAnnotationRows(otherAnnotationRows.value, otherFilter.value))
 
 function annotationTagType(sourceType: string): 'primary' | 'success' | 'warning' | 'info' {
   const key = sourceType.toLowerCase()
@@ -1519,7 +1601,7 @@ const currentTranscriptGffData = computed(() => {
   if (!gffData.value || gffData.value.length === 0) {
     return []
   }
-  
+
   let currentId: string | null = null
   if (currentTranscript.value && currentTranscript.value.id) {
     currentId = currentTranscript.value.id
@@ -1528,13 +1610,11 @@ const currentTranscriptGffData = computed(() => {
   } else if (result.value && result.value.id) {
     currentId = result.value.id
   }
-  
+
   if (!currentId) {
-    return gffData.value.sort((a: GffItem, b: GffItem) => {
-      return (Number(a.start) || 0) - (Number(b.start) || 0)
-    })
+    return sortGffRows(gffData.value)
   }
-  
+
   const filtered = gffData.value.filter((item: GffItem) => {
     if (item.type && item.type.toLowerCase() === 'gene') {
       return true
@@ -1544,11 +1624,62 @@ const currentTranscriptGffData = computed(() => {
     }
     return false
   })
-  
-  return filtered.sort((a: GffItem, b: GffItem) => {
-    return (Number(a.start) || 0) - (Number(b.start) || 0)
-  })
+
+  return sortGffRows(filtered)
 })
+
+/** 从 GFF attributes 中取指定键的值（如 ID/Parent） */
+function parseGffAttr(attrs: string | undefined, key: string): string {
+  if (!attrs) return ''
+  for (const part of attrs.split(';')) {
+    const idx = part.indexOf('=')
+    if (idx === -1) continue
+    if (part.slice(0, idx).trim() === key) return part.slice(idx + 1).trim()
+  }
+  return ''
+}
+
+/**
+ * GFF 排序（层级）：
+ * 1. 先所有 gene 行（按 start 升序）；
+ * 2. 其余按 mRNA 分组：每条 mRNA 行后紧跟 Parent=该 mRNA 的子 feature（exon/CDS/UTR 等），
+ *    然后进入下一条 mRNA；
+ * 3. 无法归入某 mRNA 的剩余 feature 按 start 追加在最后。
+ */
+function sortGffRows(rows: GffItem[]): GffItem[] {
+  const byStart = (a: GffItem, b: GffItem) =>
+    (Number(a.start) || 0) - (Number(b.start) || 0)
+  const isType = (r: GffItem, t: string) => (r.type || '').toLowerCase() === t
+
+  const genes = rows.filter(r => isType(r, 'gene')).sort(byStart)
+  const mrnas = rows.filter(r => isType(r, 'mrna')).sort(byStart)
+  const mrnaIds = new Set(
+    mrnas.map(m => parseGffAttr(m.attributes, 'ID')).filter(Boolean)
+  )
+
+  const childrenByParent = new Map<string, GffItem[]>()
+  const rest: GffItem[] = []
+  for (const r of rows) {
+    if (isType(r, 'gene') || isType(r, 'mrna')) continue
+    const parent = parseGffAttr(r.attributes, 'Parent')
+    if (parent && mrnaIds.has(parent)) {
+      const arr = childrenByParent.get(parent) || []
+      arr.push(r)
+      childrenByParent.set(parent, arr)
+    } else {
+      rest.push(r)
+    }
+  }
+
+  const out: GffItem[] = [...genes]
+  for (const m of mrnas) {
+    out.push(m)
+    const kids = childrenByParent.get(parseGffAttr(m.attributes, 'ID')) || []
+    out.push(...kids.sort(byStart))
+  }
+  out.push(...rest.sort(byStart))
+  return out
+}
 
 // 注释交集数据
 const intersectionAnnotations = computed(() => {
@@ -1621,7 +1752,7 @@ const processAnnotations = (geneidResult: any[]) => {
   const newAnnotations: Record<string, Annotation[]> = {}
   if (Array.isArray(geneidResult)) {
     geneidResult.forEach(item => {
-      // 优先从嵌套的source对象获取类型（如 {"name": "uniprot"}）
+      // 优先从嵌套的source对象获取类型（如 {"name": "uniprot"} / {"name": "domain"} / {"name": "eggnog"}）
       let annotationSource = ''
       if (item.source && item.source.name) {
         annotationSource = item.source.name
@@ -1630,94 +1761,118 @@ const processAnnotations = (geneidResult: any[]) => {
       if (!annotationSource) {
         annotationSource = item.annotation_source || item.annoation_source || item.type || ''
       }
-      
-      let annotationText = item.annotation
-      let extractedAnnotationId = item.annotation_id || item.annoation_id
-      
-      // 如果annotation是对象或JSON字符串，解析它并提取字段
-      if (annotationText) {
+
+      // gene_annotation_v2 经 get_annotation 返回的嵌套结构：
+      //   item.annotation = { annotation_id, description, protein_name, other_info:{evalue,score,hit_rank,extra}, ...}
+      // 其中 extra 是 JSON 字符串（domain: {database,ipr_id,ipr_desc,query_internal}；
+      //                          eggnog: {query,evalue,...}）。这里统一解析，按来源提取字段。
+      const inner: any = item.annotation && typeof item.annotation === 'object' ? item.annotation : null
+      const otherInfo = (inner && inner.other_info && typeof inner.other_info === 'object')
+        ? inner.other_info : null
+      let extraObj: Record<string, any> | null = null
+      const rawExtra = otherInfo ? otherInfo.extra : null
+      if (rawExtra && typeof rawExtra === 'object') {
+        extraObj = rawExtra as Record<string, any>
+      } else if (rawExtra && typeof rawExtra === 'string') {
+        try { extraObj = JSON.parse(rawExtra) } catch { /* 非合法 JSON，忽略 */ }
+      }
+
+      let annotationText = inner ? (inner.description || inner.protein_name || '') : (item.annotation as any)
+      let extractedAnnotationId = (inner ? inner.annotation_id : null) || item.annotation_id || item.annoation_id
+
+      // 兼容：annotation 仍可能是字符串/JSON（旧路径）
+      if (annotationText && typeof annotationText === 'string' && annotationText.startsWith('{')) {
         let parsedAnnotation: any = null
-        
-        if (typeof annotationText === 'object') {
-          parsedAnnotation = annotationText
-        } else if (typeof annotationText === 'string' && annotationText.startsWith('{')) {
-          try {
-            parsedAnnotation = JSON.parse(annotationText)
-          } catch {
-            // 不是有效的JSON，保持原样
-          }
-        }
-        
-        // 从解析的JSON中提取字段
+        try { parsedAnnotation = JSON.parse(annotationText) } catch { /* 非合法 JSON */ }
         if (parsedAnnotation) {
-          // 优先从JSON中提取annotation_id
           if (parsedAnnotation.annotation_id || parsedAnnotation.id) {
             extractedAnnotationId = parsedAnnotation.annotation_id || parsedAnnotation.id
           }
-          // 优先从JSON中提取description或protein_name
           if (parsedAnnotation.description) {
             annotationText = parsedAnnotation.description
           } else if (parsedAnnotation.protein_name) {
             annotationText = parsedAnnotation.protein_name
-          } else {
-            // 没有 description/protein_name 时，把有值的字段压成单行文本，
-            // 跳过与 ID 列重复或纯技术性的字段，避免表格里出现大段 JSON。
-            const skipKeys = new Set(['id', 'annotation_id', 'accession', 'other_info'])
-            const parts = Object.entries(parsedAnnotation)
-              .filter(([key, value]) => !skipKeys.has(key) && value !== null && value !== '' && value !== undefined)
-              .map(([key, value]) => `${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`)
-
-            const otherInfo = parsedAnnotation.other_info
-            if (otherInfo && typeof otherInfo === 'object') {
-              const infoParts = Object.entries(otherInfo)
-                .filter(([key, value]) => key !== 'extra' && value !== null && value !== '' && value !== undefined)
-                .map(([key, value]) => `${key}: ${value}`)
-              if (infoParts.length) parts.push(infoParts.join(', '))
-            }
-
-            annotationText = parts.join('; ') || extractedAnnotationId || item.source?.description || ''
           }
         }
       }
-      
+
+      // ===== 按来源归一化为统一展示类型，并提取来源特有字段 =====
+      // InterProScan：后端 source 名为 "domain"，extra.database 为具体库名（Pfam/PANTHER/MobiDB-lite/...）
+      // eggNOG：后端 source 名为 "eggnog"，真实 evalue/score 在 other_info，extra.query 为蛋白
+      const srcLower = annotationSource.toLowerCase()
+      let displayType = annotationSource
+      let analysisDb = ''      // InterProScan 具体库名
+      let iprId = ''           // InterPro accession
+      let iprDesc = ''         // InterPro 描述
+      let eggnogQuery = ''
+      let evalue: number | string | undefined = otherInfo ? otherInfo.evalue : undefined
+      let score: number | string | undefined = otherInfo ? otherInfo.score : undefined
+
+      if (srcLower === 'domain' || srcLower === 'interproscan' || srcLower === 'interpro') {
+        displayType = 'InterProScan'
+        analysisDb = (extraObj && extraObj.database) || ''
+        iprId = (extraObj && extraObj.ipr_id) || ''
+        iprDesc = (extraObj && extraObj.ipr_desc) || ''
+        // 具体库名作为来源标签（Pfam/SMART/CDD/PANTHER/...），保留 17 种成员库语义
+        if (analysisDb) displayType = analysisDb
+        // InterPro accession 优先作为 Annotation ID（无则用签名 accession）
+        if (iprId) extractedAnnotationId = iprId
+        // 注释文本：优先 InterPro 描述，其次签名描述
+        if (!annotationText) annotationText = iprDesc || inner?.name || ''
+      } else if (srcLower === 'eggnog') {
+        displayType = 'eggNOG'
+        eggnogQuery = (extraObj && extraObj.query) || ''
+        if (eggnogQuery && !annotationText) annotationText = 'eggNOG annotation'
+      } else if (srcLower === 'uniprot') {
+        displayType = 'UniProt'
+      }
+
       // 如果有GO特定字段，标记为GO类型
       if (item.go_id) {
-        annotationSource = 'GO_annotation'
+        displayType = 'GO_annotation'
       }
       // 如果有KEGG特定字段，标记为KEGG类型
       else if (item.kegg_id) {
-        annotationSource = 'KEGG_annotation'
+        displayType = 'KEGG_annotation'
       }
-      
+
       // 根据annotation_id自动检测类型（如果还没有确定类型）
-      if (!annotationSource && extractedAnnotationId) {
-        annotationSource = detectAnnotationType(extractedAnnotationId, annotationSource)
+      if (!displayType && extractedAnnotationId) {
+        displayType = detectAnnotationType(extractedAnnotationId, '')
       }
-      
-      // 如果还是没有类型，使用默认值
-      if (!annotationSource) {
-        annotationSource = 'other'
-      }
-      
-      // 标准化类型名称（如 uniprot -> UniProt）
-      annotationSource = annotationSource.toLowerCase() === 'uniprot' ? 'UniProt' : annotationSource
-      annotationSource = annotationSource.toLowerCase() === 'interpro' ? 'InterProScan' : annotationSource
-      
-      if (annotationText) {
-        if (!newAnnotations[annotationSource]) {
-          newAnnotations[annotationSource] = []
+      if (!displayType) displayType = 'other'
+
+      if (annotationText || extractedAnnotationId) {
+        if (!newAnnotations[displayType]) {
+          newAnnotations[displayType] = []
         }
-        const arr = newAnnotations[annotationSource]
+        const arr = newAnnotations[displayType]
         if (arr) {
           arr.push({
-            annotation: annotationText,
+            annotation: annotationText || extractedAnnotationId || '',
             annotation_id: extractedAnnotationId,
-            annotation_source: annotationSource,
+            annotation_source: displayType,
             geneid_id: item.geneid_id,
             genome_id: item.genome_id,
             id_id: item.id_id,
             id: item.id,
             type: item.type,
+            // 统一来源类型（eggNOG / InterProScan / UniProt / 其他），用于来源筛选
+            sourceType: srcLower === 'domain' || srcLower === 'interproscan' || srcLower === 'interpro'
+              ? 'InterProScan'
+              : (srcLower === 'eggnog' ? 'eggNOG' : (srcLower === 'uniprot' ? 'UniProt' : displayType)),
+            // InterProScan 具体库名（Analysis 筛选 + 结构示意图分色）
+            analysis: analysisDb,
+            analysisClass: analysisDb,
+            // InterPro accession / 描述
+            interpro_accession: iprId,
+            interpro_desc: iprDesc,
+            // eggNOG 蛋白
+            query: eggnogQuery,
+            evalue,
+            score,
+            // 原始 extra（详情展开用，只读，不改动分析流程）
+            extra: extraObj || undefined,
             go_id: item.go_id,
             go_type: item.go_type,
             go_description: item.go_description,
@@ -1756,18 +1911,19 @@ function isDuplicate(row: Annotation): boolean {
  */
 const enrichAnnotations = async () => {
   // 按字典来源收集 accession（来源 -> {row, accession}）
+  // 注：annotations.value 的 key 现在是具体来源（InterProScan 下为 Pfam/PANTHER/... 等库名，
+  // eggNOG/UniProt 为统一名），需用每行的 sourceType（InterProScan/eggNOG/UniProt）映射到字典来源。
   const bySource: Record<string, { rows: Annotation[]; accessions: string[] }> = {}
   Object.entries(annotations.value).forEach(([sourceType, list]) => {
     if (sourceType === 'GO_annotation' || sourceType === 'KEGG_annotation') return
-    const dictSource = mapDictionarySource(sourceType)
-    if (!dictSource) return
-    const bucket = bySource[dictSource] || (bySource[dictSource] = { rows: [], accessions: [] })
     ;(list || []).forEach(row => {
+      const dictSource = mapDictionarySource(row.sourceType || sourceType)
+      if (!dictSource) return
       const acc = row.annotation_id
-      if (acc) {
-        bucket.rows.push(row)
-        bucket.accessions.push(acc)
-      }
+      if (!acc) return
+      const bucket = bySource[dictSource] || (bySource[dictSource] = { rows: [], accessions: [] })
+      bucket.rows.push(row)
+      bucket.accessions.push(acc)
     })
   })
 
@@ -1817,27 +1973,93 @@ const interproScanDbColor = (db: string): string => {
   return colorMap[key] || '#868e96'
 }
 
-/** InterProScan 详情展开：15 列匹配 + XML 补充 + 结构示意图（任务四/五） */
-const interproscanDetailVisible = ref(false)
+/** InterProScan 详情展开（15 列匹配 + XML 补充 + 结构示意图，任务四/五） */
 const interproscanDetailSelected = ref<any>(null)
+const interproscanDetailVisible = ref(false)
 
 function expandInterproscanDetail(row: any) {
   interproscanDetailSelected.value = row
   interproscanDetailVisible.value = true
 }
 
-// InterProScan 详情展开对话框（只读展示，不改动分析流程）
-const interproscanDetailDialog = {
-  showModal: ref(false),
-  modalTitle: ref(''),
-  modalContent: ref(''),
-}
 /** InterProScan 详情展开对话框（只读展示，不改动分析流程） */
 const interproscanDetailDialog = reactive({
   showModal: ref(false),
   modalTitle: ref('InterProScan detail'),
   modalContent: ref(''),
 })
+
+/**
+ * 基因级 InterProScan 真实坐标补充加载（只读查询，按 gene_id 缓存，不同基因独立关联）。
+ *
+ * 主数据已由 processAnnotations 从 geneid_result（gene_annotation_v2）解析得到：
+ *   - InterProScan(domain)：具体库名(Pfam/PANTHER/...)/InterPro accession/描述，但无 Start/Stop
+ *   - eggNOG：真实 evalue/score + 蛋白 query
+ *   - UniProt：accession/描述
+ * gene_annotation_v2 的 domain 记录未存储 Start/Stop 坐标（导入脚本只存
+ * {database,ipr_id,ipr_desc,query_internal}），唯一带坐标的 result.tsv 产物已不在磁盘且
+ * 其蛋白(rna-XM_)无法映射到基因 geneid，因此真实坐标结构示意图在现有数据下不可得，
+ * 不重跑注释程序（任务约束）。这里仅当只读坐标接口返回真实匹配时补充坐标到对应行，
+ * 否则保留 processAnnotations 的结果（无坐标时结构示意图列显示"无坐标"提示）。
+ */
+async function loadGeneLevelAnnotations(geneId: string) {
+  if (!geneId) return
+  const key = geneId
+
+  // 只读坐标补充：仅当接口返回真实 Start/Stop 匹配时，把坐标回填到已存在的 InterProScan 行。
+  // 当前数据下该接口对基因返回空（found=false/无 matches），属正常状态，不报错、不改写主数据。
+  try {
+    const res = await getGeneInterproscanMatches(geneId)
+    const payload = 'data' in res && res.data ? res.data : (res as unknown as Record<string, any>)
+    const matches: any[] = Array.isArray(payload?.matches) ? payload.matches : []
+    if (matches.length) {
+      // 按签名 accession 建立坐标索引，回填到 processAnnotations 已生成的 InterProScan 行
+      const coordByAcc = new Map<string, any[]>()
+      for (const m of matches) {
+        const acc = m.signature_accession || m.interpro_accession
+        if (!acc) continue
+        if (!coordByAcc.has(acc)) coordByAcc.set(acc, [])
+        coordByAcc.get(acc)!.push(m)
+      }
+      Object.entries(annotations.value).forEach(([sourceType, list]) => {
+        ;(list || []).forEach(row => {
+          if ((row.sourceType || '').toLowerCase() !== 'interproscan') return
+          const ms = coordByAcc.get(row.annotation_id || '')
+          if (!ms || !ms.length) return
+          // 回填首个匹配的真实坐标 + 结构示意图数据（按来源分色，真实 Start/Stop）
+          const first = ms[0]
+          row.start = first.start
+          row.stop = first.stop
+          row.sequence_length = first.sequence_length
+          row.structureData = ms.map(mm => ({
+            db: mm.analysis,
+            signature: mm.signature_accession || mm.interpro_accession,
+            signature_desc: mm.signature_description || mm.interpro_description,
+            interpro_accession: mm.interpro_accession,
+            interpro_desc: mm.interpro_description,
+            start: mm.start,
+            stop: mm.stop,
+            length: mm.sequence_length,
+          }))
+        })
+      })
+      geneInterproscanCache.value[key] = {
+        found: true,
+        db_id: payload.db_id,
+        protein_accessions: payload.protein_accessions,
+        total_matches: payload.total_matches,
+        source: payload.source,
+        missing_reason: payload.missing_reason,
+        analyses: Array.from(new Set(matches.map((m: any) => m.analysis).filter(Boolean))).sort(),
+      }
+    } else {
+      geneInterproscanCache.value[key] = { found: false, missing_reason: payload?.missing_reason || 'NO_INTERPROSCAN_MATCHES' }
+    }
+  } catch (e: any) {
+    geneInterproscanFailed.value[key] = 'INTERPROSCAN_QUERY_FAILED:' + (e?.message || 'unknown')
+    // 坐标查询失败不影响主注释展示（processAnnotations 的结果保留）
+  }
+}
 
 const fetchGeneData = async (db_id: string) => {
   const loadingTimeout = setTimeout(() => {
@@ -1856,7 +2078,6 @@ const fetchGeneData = async (db_id: string) => {
   interproscanStructureData.value = []
   selectedDetailRowKey.value = ''
   analysisFilter.value = ''
-  analysisFilterOptions.value = []
 
   try {
     const navigationData = navigationStore.getNavigationData('geneDetail')
@@ -2021,6 +2242,12 @@ const fetchGeneData = async (db_id: string) => {
           }
         }
         
+        // 基因数据就绪后加载基因级 InterProScan / eggNOG 只读注释（按 gene_id 缓存，各基因独立关联）
+        const readyGeneId = result.value?.IDs
+        if (readyGeneId) {
+          loadGeneLevelAnnotations(readyGeneId)
+        }
+
         clearTimeout(loadingTimeout)
       } catch (requestError) {
         console.error('请求失败:', requestError)
@@ -2185,10 +2412,57 @@ const downloadFile = (content: string, filename: string, type: string) => {
   const link = document.createElement('a')
   link.href = url
   link.download = filename
+  link.style.display = 'none'
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)
-  URL.revokeObjectURL(url)
+  // 延后释放 blob URL：同步 revoke 在部分浏览器会取消尚未开始的下载
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+/** 下载本 GFF feature 的基因组序列（按坐标，调用后端 region_sequence） */
+const downloadFeatureSequence = async (row: GffItem) => {
+  // 参数校验：缺 genome/seqid/start/end 或 start>end 时提示，不发起无效请求
+  if (!row.genome || !row.seqid || row.start === undefined || row.end === undefined) {
+    ElMessage.warning('该 feature 缺少下载所需坐标或基因信息，无法下载序列')
+    return
+  }
+  const start = Number(row.start)
+  const end = Number(row.end)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end < start) {
+    ElMessage.warning('该 feature 坐标无效，无法下载序列')
+    return
+  }
+  // strand 仅后端接受 +/-；GFF 原始可能为 '.'（未知），归一为 '+'
+  const strand = (row.strand as string) === '.' ? '+' : (row.strand as string) || '+'
+
+  const url = '/CottonOGD_api/api/v1/sequences/region/'
+  try {
+    const res = await httpInstance.post(url, {
+      genome_id: row.genome,
+      seqid: row.seqid,
+      start,
+      end,
+      strand,
+    })
+    // http 拦截器已解包 v1 信封，res 即业务数据 {sequence}；同时兼容未解包形态
+    const payload: any = res
+    const sequence = payload?.sequence || payload?.data?.sequence || ''
+    if (!sequence) {
+      ElMessage.warning('该 feature 序列获取失败（可能坐标超出可用范围）')
+      return
+    }
+    // 文件名：基因_类型——起始终止位置
+    const geneName = row.geneid || row.seqid || 'feature'
+    const typeName = row.type || 'feature'
+    const filename = `${geneName}_${typeName}——${start}-${end}.fa`
+    const fastaContent = `>${geneName} ${typeName}\n${sequence}\n`
+    downloadFile(fastaContent, filename, 'text/plain')
+  } catch (err: any) {
+    // 优先展示后端返回的具体原因（如该基因组序列不可用），便于定位
+    const msg = err?.response?.data?.message || err?.message || '序列下载失败'
+    ElMessage.error(msg)
+  }
 }
 
 const downloadGff = (format: string) => {

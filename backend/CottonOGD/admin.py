@@ -31,7 +31,6 @@ class FamilyAdmin(admin.ModelAdmin):
 
 admin.site.register(Species_info)
 admin.site.register(GeneMaster)
-admin.site.register(gene_info)
 admin.site.register(Family, FamilyAdmin)
 admin.site.register(AnnotationSource)
 admin.site.register(AnnotationDetail)

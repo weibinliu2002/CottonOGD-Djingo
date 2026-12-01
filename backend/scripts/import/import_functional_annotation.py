@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-导入 eggNOG-mapper / InterProScan 功能注释结果到 MySQL（只解析结果文件，不重新运行分析）。
+导入 eggNOG-mapper / InterProScan 功能注释结果到统一存储（只解析结果文件，不重新运行分析）。
 
 - 输入：后端配置 FUNCTIONAL_ANNOTATION_* 指定的 emapper.annotations / inspr6.tsv / inspr6.xml
   实际产物文件（只读解析，路径不入库）；
-- 输出：落 EggnogAnnotation / InterproscanProtein / InterproscanMatch（保留全部原始记录）；
+- 输出：写入 gene_annotation_v2 + annotation_entry（关系与证据，含 evalue/坐标），
+  描述性字段由 SQLite 注释字典按 accession 提供，保留全部原始记录；
 - 不修改现有分析流程、不修改 eggNOG-mapper/InterProScan 参数与结果文件。
 
 用法：
@@ -60,12 +61,14 @@ def main() -> None:
             print('===== all 导入完成 =====')
             for source, r in result.items():
                 print(f"[{source}] 文件数: {r['file_count']}, "
-                      f"插入行数: {r['rows_inserted']}, "
+                      f"写入 v2 行数: {r['rows_inserted']}, "
+                      f"未映射跳过: {r.get('skipped_unmapped', 0)}, "
                       f"蛋白数: {len(r['protein_ids'])}")
         else:
             result = import_one(args.species, args.source)
             print(f'===== {args.source} {args.species} 导入完成 =====')
-            print(f"文件数: {result['file_count']}, 插入行数: {result['rows_inserted']}, "
+            print(f"文件数: {result['file_count']}, 写入 v2 行数: {result['rows_inserted']}, "
+                  f"未映射跳过: {result.get('skipped_unmapped', 0)}, "
                   f"蛋白数: {len(result['protein_ids'])}, xml 关联: {result.get('xml_attached', False)}")
 
 

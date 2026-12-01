@@ -1,6 +1,11 @@
-"""Input validation. This is the root of every per-species DAG branch."""
+"""输入校验，是每个基因组 DAG 分支的根节点。"""
 
 rule validate_input:
+    """校验 genome FASTA / GFF3 / metadata。
+
+    输入: samples.yaml 中的 genome、gff、metadata 三个真实文件。
+    输出: validated/validation.json + validation.done；校验失败以非零退出码终止。
+    """
     input:
         genome=lambda w: spath(w, "genome"),
         gff=lambda w: spath(w, "gff"),
@@ -12,7 +17,7 @@ rule validate_input:
         python=PYTHON,
         script=os.path.join(BASE_DIR, "workflow", "scripts", "validate_input.py"),
         species="{species}",
-        allow_id_alias=("--allow-id-alias" if config.get("validate", {}).get("allow_id_alias", False) else ""),
+        allow_id_alias=("--allow-id-alias" if config["validate"]["allow_id_alias"] else ""),
     threads: 1
     resources:
         mem_mb=resource("validate", "mem_mb") or 2000

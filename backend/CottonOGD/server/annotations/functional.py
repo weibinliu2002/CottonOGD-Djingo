@@ -1,42 +1,46 @@
-"""eggNOG-mapper / InterProScan 功能注释解析（纯数据/解析层，无 HTTP 依赖）。
+"""eggNOG-mapper / InterProScan 功能注释（纯数据/解析层，无 HTTP 依赖）。
 
-对应任务「二/三/四/五/六」：
-- eggNOG 使用 eggNOG-mapper 2.1.13 的 ``eggnog.emapper.annotations``（21 列）
-  解析；其余辅助文件（hits/pfam/orthologs 等）按实际格式检查后按需补充，
-  不假设字段或自行生成不存在的数据。
-- InterProScan 6.0.2.2 使用 ``inspr6.tsv``（标准 15 列）与 ``inspr6.xml``
-  （蛋白/匹配/签名/InterPro 条目补充信息），TSV 与 XML 重复信息建立关联，
-  不重复展示但保留全部原始匹配记录。
-- 所有路径来自后端配置（settings.FUNCTIONAL_ANNOTATION_*），不写入数据库。
-- 解析结果落 MySQL：EggnogAnnotation（一蛋白一行）/ InterproscanProtein
-  （蛋白级）+ InterproscanMatch（每行匹配），保留全部原始记录，不汇总丢原始数据。
+统一存储架构（与 uniprot/interproscan/eggnog 统一注释导入一致，不另建表）：
+- ``gene_annotation_v2``：gene_id（genemaster.id）+ annotation_entry_id + source_id
+  + 证据字段（evalue/score/hit_rank/extra JSON）；InterProScan 的 Start/Stop
+  坐标、分析库名等存入 ``extra``，eggNOG 的 21 列原始字段也存入 ``extra``。
+- ``annotation_entry``：source + accession 唯一（eggNOG OG id / InterProScan 签名
+  accession）。
+- SQLite 注释字典（eggnog.sqlite / interproscan.sqlite）：按 accession 提供
+  name/description/category/metadata 描述信息。
 
-来源分类（任务第四节，仅用于展示/筛选标签，不合并数据）：
-- 蛋白家族/结构域：Pfam, SMART, CDD, CATH-Gene3D, SUPERFAMILY, PANTHER,
-  PIRSF, NCBIFAM
-- 保守位点/序列模式：PIRSR, PROSITE profiles, PROSITE patterns, PRINTS
-- 蛋白特征预测：MobiDB-lite（无序区域）, COILS（卷曲螺旋区域）
-- 酶功能分类：SFLD
-- 其他功能分类：HAMAP
-- 质量控制提示：AntiFam（潜在异常蛋白，不能直接认定假基因）
+查询模式（用户从 gene_annotation_v2 获取 id/证据，从字典获取描述）：
+- 按基因或蛋白定位 -> genemaster.id -> gene_annotation_v2 关联行 ->
+  批量查 SQLite 字典补全描述。
+- 兼容历史来源名：InterProScan 数据在 v2 中可能记为 ``interproscan`` 或
+  ``domain``（早期统一导入），两者都映射到 interproscan 字典。
+
+eggNOG/InterProScan 文件位置只在后端配置（settings.FUNCTIONAL_ANNOTATION_*），
+不写入数据库、不修改分析产物、不重跑分析程序。
 """
 from __future__ import annotations
 
+import json
 import logging
-import os
 from pathlib import Path
 
 from django.conf import settings
-from django.db import transaction
+from django.db import connection
 
 from CottonOGD.common.errors import InvalidValueError
-from CottonOGD.models import (
-    EggnogAnnotation,
-    InterproscanMatch,
-    InterproscanProtein,
-)
+from CottonOGD.server.annotations import dictionary as _dictionary
 
 logger = logging.getLogger(__name__)
+
+# v2 中的来源名（eggNOG 固定 eggnog；InterProScan 早期统一导入记为 domain）
+SOURCE_EGGNOG = 'eggnog'
+INTERPROSCAN_SOURCE_NAMES = ('interproscan', 'domain')
+# v2 来源名 -> SQLite 字典 source
+_DICT_SOURCE = {
+    'eggnog': 'eggnog',
+    'interproscan': 'interproscan',
+    'domain': 'interproscan',
+}
 
 # emapper.annotations 的 21 列（任务第二节字段表顺序）
 EGGNOG_ANNOTATION_COLUMNS = (
@@ -543,181 +547,348 @@ def parse_interproscan_xml(content: str) -> dict | None:
 
 
 # =============================================================================
-# 查询（按蛋白 ID：eggNOG 一蛋白一行；InterProScan 匹配逐行保留原始记录）
+# gene_annotation_v2 / annotation_entry / SQLite 字典 查询层
 # =============================================================================
-def get_eggnog_annotation(protein_id: str) -> dict:
-    """查询单个蛋白（query/蛋白质 ID）的 eggNOG 注释（一蛋白一行）。
+def _parse_extra(extra) -> dict:
+    """v2.extra（JSON 字符串或 dict）-> dict。"""
+    if not extra:
+        return {}
+    if isinstance(extra, dict):
+        return extra
+    try:
+        data = json.loads(extra)
+        return data if isinstance(data, dict) else {}
+    except (TypeError, ValueError):
+        return {}
 
-    蛋白质 ID 归一（小写/去空格）；query 字段与蛋白 ID 都支持作为定位键。
-    无注释返回 found=False + 空列表，不报 404（数据缺失属正常业务状态）。
+
+def _protein_to_base(protein_id: str) -> str:
+    """蛋白 ID 去最后一个 .数字 版本后缀（Ghir_A01G013020.1 -> Ghir_A01G013020）。"""
+    text = str(protein_id or '').strip()
+    if '.' in text:
+        base, suffix = text.rsplit('.', 1)
+        if suffix.isdigit():
+            return base
+    return text
+
+
+def _resolve_gene(key) -> tuple[str | None, int | None]:
+    """基因/蛋白/db_id 输入 -> (geneid, genemaster.id)。
+
+    - 纯数字：按 genemaster.id 直取；
+    - 蛋白 ID：去版本后缀后按 geneid 匹配；
+    - 未匹配到基因时返回 (去版本后的 geneid, None)。
     """
-    key = normalize_value(protein_id)
-    if not key:
-        raise InvalidValueError('protein_id is required')
-    qs = EggnogAnnotation.objects.filter(query=key)
-    if not qs.exists():
-        # query 缺失但蛋白 ID 存在：尝试按其它可定位字段（seed_ortholog 等）
-        return {
-            'protein_id': key,
-            'found': False,
-            'query': None,
-            'annotations': [],
-            'missing_reason': 'NO_EGGNOG_ANNOTATION',
-            'empty_fields': [],
-        }
-    row = qs.first()
-    extra_lists = row.extra_lists or {}
-    # API 契约输出前端展示格式：多值字段为拆分列表（原始连接串保留在 extra_lists，
-    # 与模型列（小写风格、原始串）配合，供前端拆分展示、不压缩成不可搜索的单字符串）
-    annotations = [{
-        'protein_id': row.query or row.get('query'),
-        'query': row.query,
-        'seed_ortholog': row.seed_ortholog,
-        'evalue': row.evalue,
-        'score': row.score,
-        'eggnog_ogs': row.eggnog_ogs,
-        'max_annot_lvl': row.max_annot_lvl,
-        'COG_category': row.cog_category,
-        'Description': row.description,
-        'Preferred_name': row.preferred_name,
-        'GOs': row.gos_list or [],
-        'EC': row.ec_list or [],
-        'KEGG_ko': row.kegg_ko_list or [],
-        'KEGG_Pathway': extra_lists.get('KEGG_Pathway_list') or [],
-        'KEGG_Module': extra_lists.get('KEGG_Module_list') or [],
-        'KEGG_Reaction': extra_lists.get('KEGG_Reaction_list') or [],
-        'KEGG_rclass': extra_lists.get('KEGG_rclass_list') or [],
-        'BRITE': extra_lists.get('BRITE_list') or [],
-        'KEGG_TC': extra_lists.get('KEGG_TC_list') or [],
-        'CAZy': row.cazy_list or [],
-        'BiGG_Reaction': extra_lists.get('BiGG_Reaction_list') or [],
-        'PFAMs': row.pfams_list or [],
-        'extra_lists': row.extra_lists,
-    }]
-    empty_fields = _empty_fields(record=annotations[0])
-    return {
-        'protein_id': key,
-        'found': True,
-        'query': row.query,
-        'annotations': annotations,
-        'missing_reason': None,
-        'empty_fields': empty_fields,
-    }
+    from CottonOGD.models import GeneMaster
+
+    text = str(key or '').strip()
+    if not text:
+        return None, None
+    if text.isdigit():
+        row = (GeneMaster.objects.filter(id=int(text))
+               .values('id', 'geneid').first())
+        if row:
+            return row['geneid'], row['id']
+        return None, int(text)
+    for candidate in (text, _protein_to_base(text)):
+        row = (GeneMaster.objects.filter(geneid=candidate)
+               .values('id', 'geneid').first())
+        if row:
+            return row['geneid'], row['id']
+    return _protein_to_base(text), None
+
+
+def _v2_rows(db_id, source_names):
+    """查询某基因在指定来源下的 v2 关联行。
+
+    返回 [(accession, evalue, score, hit_rank, extra, source_name), ...]
+    """
+    if db_id is None or not source_names:
+        return []
+    placeholders = ','.join(['%s'] * len(source_names))
+    sql = (
+        'SELECT ae.accession, ge.evalue, ge.score, ge.hit_rank, ge.extra, '
+        's.name AS source_name '
+        'FROM gene_annotation_v2 ge '
+        'JOIN annotation_entry ae ON ae.id = ge.annotation_entry_id '
+        'JOIN annotation_source s ON s.id = ae.source_id '
+        f'WHERE ge.gene_id = %s AND s.name IN ({placeholders})'
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(sql, [db_id, *source_names])
+        return cursor.fetchall()
+
+
+def _dict_entries(dict_source: str, accessions) -> dict:
+    """批量查 SQLite 字典补全描述；索引不可用时静默返回空（不影响主数据展示）。"""
+    accessions = [a for a in dict.fromkeys(accessions) if a]
+    if not accessions:
+        return {}
+    try:
+        result = _dictionary.lookup_many(dict_source, accessions)
+    except Exception:  # INDEX_NOT_READY / 索引缺失 / 参数错误等
+        logger.warning('字典查询失败 source=%s，回退为无描述展示',
+                       dict_source, exc_info=True)
+        return {}
+    return {e.get('accession'): e for e in (result.get('results') or [])}
 
 
 def _empty_fields(record: dict) -> list:
-    """记录中为空（None/空列表/'-'归一值）的字段列表（前端提示）。"""
+    """记录中为空（None/空列表/空串）的字段列表（前端提示）。"""
     keys = ('query', 'seed_ortholog', 'evalue', 'score', 'eggnog_ogs',
             'max_annot_lvl', 'COG_category', 'Description', 'Preferred_name',
             'GOs', 'EC', 'KEGG_ko', 'KEGG_Pathway', 'KEGG_Module',
             'KEGG_Reaction', 'KEGG_rclass', 'BRITE', 'KEGG_TC', 'CAZy',
             'BiGG_Reaction', 'PFAMs')
-    return [k for k in keys
-            if record.get(k) in (None, [], '', '')]
+    return [k for k in keys if record.get(k) in (None, [], '')]
+
+
+def get_eggnog_annotation(protein_id: str) -> dict:
+    """查询基因/蛋白的 eggNOG 注释（id 与证据来自 v2，描述来自 eggnog 字典）。
+
+    - 输入可为蛋白 ID（去版本后缀定位基因）、基因 ID 或 db_id；
+    - v2 中每条 eggNOG OG 关联一行（来源 eggnog），保留 evalue/score/extra；
+    - OG 的描述（name/description）由 eggnog.sqlite 字典按 OG accession 提供。
+    无注释返回 found=False（数据缺失属正常业务状态，不报错）。
+    """
+    key = normalize_value(protein_id)
+    if not key:
+        raise InvalidValueError('protein_id is required')
+    geneid, db_id = _resolve_gene(key)
+    rows = _v2_rows(db_id, (SOURCE_EGGNOG,))
+    base = {
+        'protein_id': key,
+        'gene_id': geneid,
+        'db_id': db_id,
+        'query': None,
+        'annotations': [],
+    }
+    if not rows:
+        return {**base, 'found': False,
+                'missing_reason': 'NO_EGGNOG_ANNOTATION', 'empty_fields': []}
+
+    entries = _dict_entries('eggnog', [r[0] for r in rows])
+    annotations = []
+    for accession, evalue, score, hit_rank, extra, _source_name in rows:
+        ex = _parse_extra(extra)
+        entry = entries.get(accession)
+        record = {
+            'accession': accession,
+            'eggnog_og': accession,
+            'name': (entry or {}).get('name') or ex.get('Preferred_name'),
+            'description': (entry or {}).get('description') or ex.get('Description'),
+            'evalue': evalue if evalue is not None else _to_float(ex.get('evalue')),
+            'score': score if score is not None else _to_float(ex.get('score')),
+            'hit_rank': hit_rank,
+            'metadata': (entry or {}).get('metadata'),
+            'extra': ex,
+            'missing': entry is None,
+        }
+        # extra 若携带 21 列原始字段（统一导入写入），一并透传给前端
+        for col in EGGNOG_ANNOTATION_COLUMNS:
+            if col in ex and col not in record:
+                record[col] = ex[col]
+        annotations.append(record)
+
+    first = annotations[0]
+    return {
+        'protein_id': key,
+        'gene_id': geneid,
+        'db_id': db_id,
+        'found': True,
+        'query': first.get('query'),
+        'annotations': annotations,
+        'missing_reason': None,
+        'empty_fields': _empty_fields(first),
+    }
 
 
 def get_interproscan_matches(protein_id: str,
                             analysis: str = '',
                             limit: int = 200,
                             offset: int = 0) -> dict:
-    """查询单个蛋白的 InterProScan 全部匹配记录（逐行保留原始证据，不去重）。
+    """查询基因/蛋白的 InterProScan 全部匹配（v2 + interproscan 字典）。
 
-    - analysis：按 Analysis 来源过滤（Pfam/SMART/CDD/... 等 17 种来源）
-    - limit/offset：分页（limit 默认 200，最大 500）
-    返回分页结构：{protein_id, analysis, total, items, pagination}
+    - 数据来自 gene_annotation_v2（来源 interproscan/domain），逐条保留原始匹配，
+      不合并不同数据库命中；
+    - Start/Stop 坐标、分析库名、InterPro 条目等存于 v2.extra（统一导入写入后可用）；
+    - 签名描述由 interproscan.sqlite 字典按签名 accession 提供；
+    - analysis 按分析库过滤；limit/offset 分页。
     """
     key = normalize_value(protein_id)
     if not key:
         raise InvalidValueError('protein_id is required')
     if isinstance(analysis, str):
         analysis = analysis.strip()
-    limit = max(1, min(int(limit or 200), 500))
-    offset = max(0, int(offset or 0))
+    try:
+        limit = max(1, min(int(limit or 200), 500))
+    except (TypeError, ValueError):
+        limit = 200
+    try:
+        offset = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        offset = 0
 
-    qs = InterproscanMatch.objects.select_related('protein').filter(
-        protein_accession=key)
-    if analysis:
-        qs = qs.filter(analysis=analysis)
+    geneid, db_id = _resolve_gene(key)
+    rows = _v2_rows(db_id, INTERPROSCAN_SOURCE_NAMES)
+    entries = _dict_entries('interproscan', [r[0] for r in rows])
 
-    total = qs.count()
+    items = []
+    for accession, evalue, score, _hit_rank, extra, source_name in rows:
+        ex = _parse_extra(extra)
+        analysis_name = (ex.get('database') or ex.get('analysis')
+                         or source_name)
+        if analysis and analysis != analysis_name:
+            continue
+        entry = entries.get(accession)
+        class_key, class_name = _source_class(analysis_name)
+        start = ex.get('start')
+        stop = ex.get('stop')
+        items.append({
+            'accession': accession,
+            'protein_accession': ex.get('protein_accession'),
+            'md5': ex.get('md5'),
+            'sequence_length': ex.get('sequence_length'),
+            'signature_accession': ex.get('signature_accession') or accession,
+            'signature_description': (entry or {}).get('name')
+            or ex.get('signature_description'),
+            'name': (entry or {}).get('name'),
+            'description': (entry or {}).get('description'),
+            'analysis': analysis_name,
+            'database': ex.get('database'),
+            'start': start,
+            'stop': stop,
+            'evalue': (evalue if evalue is not None
+                       else _to_float(ex.get('evalue', ex.get('score')))),
+            'score': score if score is not None else _to_float(ex.get('score')),
+            'match_evalue': evalue if evalue is not None else _to_float(ex.get('evalue')),
+            'match_score': score if score is not None else _to_float(ex.get('score')),
+            'status': ex.get('status'),
+            'date': ex.get('date'),
+            'interpro_accession': ex.get('ipr_id') or ex.get('interpro_accession'),
+            'interpro_description': ex.get('ipr_desc') or ex.get('interpro_description'),
+            'go_annotations': ex.get('go_annotations'),
+            'pathway_annotations': ex.get('pathway_annotations'),
+            'analysis_class': class_key,
+            'analysis_class_name': class_name,
+            'missing': entry is None,
+            'source': source_name,
+        })
+
+    items.sort(key=lambda r: (r.get('interpro_accession') or '',
+                              r.get('analysis') or '',
+                              r.get('start') or 0))
+    total = len(items)
+    page = items[offset:offset + limit]
     if total == 0:
         return {
             'protein_id': key,
+            'gene_id': geneid,
+            'db_id': db_id,
             'found': False,
             'analysis': analysis,
             'total': 0,
             'items': [],
-            'pagination': {
-                'total': 0, 'limit': limit, 'offset': offset,
-                'has_more': False,
-            },
+            'pagination': {'total': 0, 'limit': limit, 'offset': offset,
+                           'has_more': False},
             'missing_reason': 'NO_INTERPROSCAN_MATCH',
         }
-    value_cols = (
-        'protein_accession', 'md5', 'sequence_length', 'analysis',
-        'signature_accession', 'signature_description', 'start', 'stop',
-        'score', 'status', 'date', 'interpro_accession',
-        'interpro_description', 'go_annotations', 'pathway_annotations',
-        'signature_name', 'signature_type', 'match_evalue', 'match_score',
-        'interpro_name', 'interpro_type',
-    )
-    rows = []
-    for rec in qs.order_by('interpro_accession', 'analysis').values_list(*value_cols):
-        row = dict(zip(value_cols, rec))
-        class_key, class_name = _source_class(row['analysis'])
-        row['analysis_class'] = class_key
-        row['analysis_class_name'] = class_name
-        rows.append(row)
-    rows = rows[offset:offset + limit]
     return {
         'protein_id': key,
+        'gene_id': geneid,
+        'db_id': db_id,
         'found': True,
         'analysis': analysis,
         'total': total,
-        'items': rows,
-        'pagination': {
-            'total': total, 'limit': limit, 'offset': offset,
-            'has_more': offset + len(rows) < total,
-        },
+        'items': page,
+        'pagination': {'total': total, 'limit': limit, 'offset': offset,
+                       'has_more': offset + len(page) < total},
     }
 
 
 def get_interproscan_protein(protein_id: str) -> dict:
-    """查询蛋白级 InterProScan 基础信息（蛋白 ID/MD5/长度/xref 等）。"""
+    """基因/蛋白级 InterProScan 基础信息（MD5/序列长度，取自 v2.extra）。"""
     key = normalize_value(protein_id)
     if not key:
         raise InvalidValueError('protein_id is required')
-    protein = InterproscanProtein.objects.filter(protein_id=key).first()
-    if protein is None:
-        return {
-            'protein_id': key,
-            'found': False,
-            'protein': None,
-            'missing_reason': 'NO_INTERPROSCAN_PROTEIN',
-        }
+    geneid, db_id = _resolve_gene(key)
+    rows = _v2_rows(db_id, INTERPROSCAN_SOURCE_NAMES)
+    for accession, _evalue, _score, _hit_rank, extra, _source in rows:
+        ex = _parse_extra(extra)
+        if ex.get('md5') or ex.get('sequence_length'):
+            return {
+                'protein_id': key,
+                'gene_id': geneid,
+                'db_id': db_id,
+                'found': True,
+                'protein': {
+                    'protein_id': key,
+                    'md5': ex.get('md5'),
+                    'sequence_length': ex.get('sequence_length'),
+                    'sequence': ex.get('sequence'),
+                },
+            }
     return {
         'protein_id': key,
-        'found': True,
-        'protein': {
-            'protein_id': protein.protein_id,
-            'genome_id': protein.genome_id,
-            'md5': protein.md5,
-            'sequence_length': protein.sequence_length,
-            'sequence': protein.sequence,
-            'xref_id': protein.xref_id,
-            'xref_name': protein.xref_name,
-            'library_release': protein.library_release,
-            'interproscan_version': protein.interproscan_version,
-        },
+        'gene_id': geneid,
+        'db_id': db_id,
+        'found': bool(rows),
+        'protein': None,
+        'missing_reason': ('NO_INTERPROSCAN_PROTEIN' if not rows
+                           else 'NO_PROTEIN_LEVEL_INFO'),
+    }
+
+
+def get_gene_interproscan_matches(gene_id: str) -> dict:
+    """基因级 InterProScan 全部匹配（v2 + 字典，一次取全，供基因详情页坐标回填）。
+
+    返回 {gene_id, found, db_id, protein_accessions, matches, total_matches, source}；
+    无匹配 found=False（正常状态，不报错）。
+    """
+    key = normalize_value(gene_id)
+    if not key:
+        raise InvalidValueError('gene_id is required')
+    geneid, db_id = _resolve_gene(key)
+    page = get_interproscan_matches(key, limit=500, offset=0)
+    items = list(page.get('items') or [])
+    offset = len(items)
+    while page.get('pagination', {}).get('has_more'):
+        page = get_interproscan_matches(key, limit=500, offset=offset)
+        items.extend(page.get('items') or [])
+        offset = len(items)
+    matches = [{
+        'protein_accession': it.get('protein_accession'),
+        'md5': it.get('md5'),
+        'sequence_length': it.get('sequence_length'),
+        'analysis': it.get('analysis'),
+        'signature_accession': it.get('signature_accession'),
+        'signature_description': it.get('signature_description'),
+        'start': it.get('start'),
+        'stop': it.get('stop'),
+        'score': it.get('score'),
+        'status': it.get('status'),
+        'date': it.get('date'),
+        'interpro_accession': it.get('interpro_accession'),
+        'interpro_description': it.get('interpro_description'),
+        'go_annotations': it.get('go_annotations'),
+        'pathway_annotations': it.get('pathway_annotations'),
+    } for it in items]
+    protein_accessions = sorted({it.get('protein_accession')
+                                 for it in items if it.get('protein_accession')})
+    return {
+        'gene_id': key,
+        'found': bool(matches),
+        'db_id': db_id,
+        'protein_accessions': protein_accessions,
+        'matches': matches,
+        'total_matches': len(matches),
+        'source': 'gene_annotation_v2',
+        'missing_reason': None if matches else 'NO_INTERPROSCAN_MATCH',
     }
 
 
 def list_analyses() -> dict:
-    """InterProScan 分析来源清单（17 种来源 + 展示分类），供前端筛选下拉。
-
-    返回 analyses 为 17 条来源（每条含原始 Analysis 名、所属展示分类），
-    另外 classes 为分类分组（供前端按分类筛选）。
-    """
+    """InterProScan 分析来源清单（17 种来源 + 展示分类），供前端筛选下拉。"""
     analyses = []
     for source in INTERPROSCAN_ANALYSIS_SOURCES:
         class_key, class_name = _source_class(source)
@@ -730,8 +901,7 @@ def list_analyses() -> dict:
     return {
         'analyses': analyses,
         'classes': [
-            {'class': meta[0], 'name': meta[1],
-             'keys': sorted(meta[2])}
+            {'class': meta[0], 'name': meta[1], 'keys': sorted(meta[2])}
             for meta in INTERPROSCAN_ANALYSIS_CLASSES
         ],
         'source_count': len(INTERPROSCAN_ANALYSIS_SOURCES),
@@ -739,50 +909,166 @@ def list_analyses() -> dict:
 
 
 def functional_status() -> dict:
-    """功能注释（eggNOG/InterProScan）整体状态：文件路径（配置）+ 落库统计。"""
-    from CottonOGD.models import EggnogAnnotation, InterproscanMatch, InterproscanProtein
+    """功能注释整体状态：v2 关联统计（按来源）+ 字典可用性 + 路径配置。
 
+    统计只查 annotation_entry（十万级，快）与 SQLite 字典条目数，
+    避免对 gene_annotation_v2（千万级）做全表 COUNT。
+    """
     root = Path(getattr(settings, 'FUNCTIONAL_ANNOTATION_ROOT', '') or '')
     debug = Path(getattr(settings, 'FUNCTIONAL_ANNOTATION_DEBUG_DIR', '') or '')
-    files = []
-    if root.exists():
-        for source in ('eggnog', 'interproscan'):
-            for name in sorted(p.name for p in root.iterdir()):
-                files.append({'source': source, 'name': name})
+
+    source_counts = {}
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'SELECT s.name, COUNT(*) FROM annotation_entry ae '
+                'JOIN annotation_source s ON s.id = ae.source_id '
+                'GROUP BY s.name'
+            )
+            source_counts = {name: count for name, count in cursor.fetchall()}
+    except Exception:
+        logger.warning('功能注释来源统计失败', exc_info=True)
+
+    dictionary_info = {'version': None, 'sources': {}}
+    try:
+        from CottonOGD.server import annotation_index as _idx
+        version = _idx.current_version()
+        dictionary_info['version'] = version
+        if version:
+            for source in ('eggnog', 'interproscan'):
+                path = _idx.version_path(version, _idx._dict_filename(source))
+                dictionary_info['sources'][source] = path.exists()
+    except Exception:
+        logger.warning('注释字典状态检查失败', exc_info=True)
+
     return {
         'root': str(root),
         'debug_dir': str(debug),
-        'files': files,
+        'configured': bool(str(root) and root.exists()),
         'stored': {
-            'eggnog': EggnogAnnotation.objects.count(),
-            'interproscan_proteins': InterproscanProtein.objects.count(),
-            'interproscan_matches': InterproscanMatch.objects.count(),
+            'eggnog_entries': source_counts.get('eggnog', 0),
+            'interproscan_entries': (source_counts.get('interproscan', 0)
+                                     + source_counts.get('domain', 0)),
+            'all_sources': source_counts,
         },
-        'configured': bool(root and root.exists()),
+        'dictionary': dictionary_info,
+        'note': ('关系与证据存于 gene_annotation_v2，描述来自 SQLite 字典；'
+                 'InterProScan Start/Stop 坐标与分析库名存于 v2.extra。'),
     }
 
 
 # =============================================================================
-# 导入（解析 -> 落库，原始文件保留，不重新分析）
+# 导入：解析结果写入 gene_annotation_v2 + annotation_entry（描述走 SQLite 字典）
 # =============================================================================
-def import_functional_annotation(species_name: str,
-                                  source: str = 'eggnog') -> dict:
-    """解析并落库某物种某来源的功能注释（解析结果不替代原始文件）。
+def _ensure_source_id(source_name: str) -> int:
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT id FROM annotation_source WHERE name = %s',
+                       [source_name])
+        row = cursor.fetchone()
+        if row:
+            return row[0]
+        cursor.execute('INSERT INTO annotation_source (name) VALUES (%s)',
+                       [source_name])
+        return cursor.lastrowid
 
-    - eggNOG: emapper.annotations 21 列逐行落 EggnogAnnotation
-    - InterProScan: inspr6.tsv 逐行落 InterproscanMatch + 蛋白级信息；
-      inspr6.xml 与 TSV 重复信息建立关联（补充 signature/InterPro 条目信息，
-      同一 match 记录保持原始行数，不重复统计）
-    - 文件路径全部来自后端配置，不写入数据库。
-    Returns:
-        {source, species, file_count, rows_inserted, protein_ids, xml_attached?}
+
+def _ensure_entry_id(source_id: int, accession: str) -> int | None:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            'SELECT id FROM annotation_entry WHERE source_id = %s AND accession = %s',
+            [source_id, accession])
+        row = cursor.fetchone()
+        if row:
+            return row[0]
+        cursor.execute(
+            'INSERT INTO annotation_entry (accession, source_id) VALUES (%s, %s)',
+            [accession, source_id])
+        return cursor.lastrowid
+
+
+def _existing_pairs(source_id: int, gene_ids) -> set:
+    gene_ids = [g for g in gene_ids if g]
+    if not gene_ids:
+        return set()
+    pairs = set()
+    with connection.cursor() as cursor:
+        for i in range(0, len(gene_ids), 5000):
+            chunk = gene_ids[i:i + 5000]
+            ph = ','.join(['%s'] * len(chunk))
+            cursor.execute(
+                'SELECT gene_id, annotation_entry_id FROM gene_annotation_v2 '
+                f'WHERE source_id = %s AND gene_id IN ({ph})',
+                [source_id, *chunk])
+            pairs.update((g, e) for g, e in cursor.fetchall())
+    return pairs
+
+
+def _write_v2_rows(source_name: str, rows) -> int:
+    """写入 gene_annotation_v2（幂等：同 (gene_id, entry_id) 跳过）。
+
+    rows: [(gene_id, accession, evalue, score, hit_rank, extra_dict), ...]
+    """
+    if not rows:
+        return 0
+    source_id = _ensure_source_id(source_name)
+    entry_cache = {}
+    for _gene_id, accession, *_ in rows:
+        if accession and accession not in entry_cache:
+            entry_cache[accession] = _ensure_entry_id(source_id, accession)
+
+    existing = _existing_pairs(source_id, {r[0] for r in rows})
+    to_insert = []
+    for gene_id, accession, evalue, score, hit_rank, extra in rows:
+        entry_id = entry_cache.get(accession)
+        if not entry_id or (gene_id, entry_id) in existing:
+            continue
+        existing.add((gene_id, entry_id))
+        extra_json = (json.dumps(extra, ensure_ascii=False)
+                      if isinstance(extra, (dict, list)) else extra)
+        to_insert.append(
+            (gene_id, entry_id, evalue, score, hit_rank, extra_json, source_id))
+    if to_insert:
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                'INSERT INTO gene_annotation_v2 '
+                '(gene_id, annotation_entry_id, evalue, score, hit_rank, '
+                ' extra, source_id) VALUES (%s, %s, %s, %s, %s, %s, %s)',
+                to_insert)
+    return len(to_insert)
+
+
+def _eggnog_og_ids(eggnog_ogs) -> list:
+    """eggNOG_OGs 连接串 -> 去 @tax 后缀的 OG id 列表（去重保序）。"""
+    if not eggnog_ogs:
+        return []
+    seen, result = set(), []
+    for part in str(eggnog_ogs).split(','):
+        og = part.strip().split('@')[0].strip()
+        if og and og != '-' and og not in seen:
+            seen.add(og)
+            result.append(og)
+    return result
+
+
+def _parse_rows(path) -> list:
+    content = Path(path).read_text(encoding='utf-8', errors='replace')
+    return content
+
+
+def import_functional_annotation(species_name: str,
+                                 source: str = 'eggnog') -> dict:
+    """解析某物种某来源的功能注释并写入统一存储（v2 + annotation_entry）。
+
+    描述性字段不落 MySQL，由 SQLite 字典按 accession 提供；原始文件保留。
+    - eggNOG: emapper.annotations 21 列 -> 每条 OG 一行 v2（extra 存 21 列原始字段）
+    - InterProScan: inspr6.tsv 逐行 -> 每条匹配一行 v2（extra 存 Start/Stop 等原始字段）
+    返回 {source, species, file_count, rows_inserted, skipped_unmapped, protein_ids}
     """
     source = (source or '').strip()
     if source not in ('eggnog', 'interproscan'):
         raise ValueError('source must be eggnog or interproscan')
     species_name = (species_name or '').strip()
-    file_count = 0
-    rows_inserted = 0
+    file_count = rows_inserted = skipped = 0
     protein_ids: list[str] = []
 
     if source == 'eggnog':
@@ -790,74 +1076,63 @@ def import_functional_annotation(species_name: str,
         if path is None:
             logger.warning('eggnog annotations not found for %s', species_name)
             return {'source': 'eggnog', 'species': species_name,
-                    'file_count': 0, 'rows_inserted': 0, 'protein_ids': []}
-        file_count += 1
-        content = path.read_text(encoding='utf-8', errors='replace')
-        records = parse_emapper_annotations(content)
-        logger.info('eggnog parse %s: %d rows', species_name, len(records))
-        if records:
-            with transaction.atomic():
-                EggnogAnnotation.objects.bulk_create(
-                    [EggnogAnnotation(**{**row, 'genome': None})
-                     for row in records],
-                    batch_size=2000, ignore_conflicts=True)
-            rows_inserted += len(records)
-            protein_ids = [row['query'] for row in records
-                           if row.get('query')]
+                    'file_count': 0, 'rows_inserted': 0,
+                    'skipped_unmapped': 0, 'protein_ids': []}
+        file_count = 1
+        records = parse_emapper_annotations(
+            Path(path).read_text(encoding='utf-8', errors='replace'))
+        v2_rows = []
+        for rec in records:
+            query = rec.get('query')
+            if not query:
+                continue
+            geneid, db_id = _resolve_gene(query)
+            if db_id is None:
+                skipped += 1
+                continue
+            protein_ids.append(query)
+            for og in _eggnog_og_ids(rec.get('eggnog_ogs')):
+                v2_rows.append((db_id, og, rec.get('evalue'), rec.get('score'),
+                                None, rec))
+        rows_inserted = _write_v2_rows('eggnog', v2_rows)
         return {'source': 'eggnog', 'species': species_name,
                 'file_count': file_count, 'rows_inserted': rows_inserted,
-                'protein_ids': protein_ids}
+                'skipped_unmapped': skipped, 'protein_ids': protein_ids}
 
     # InterProScan
     tsv_path = find_inspr_tsv(species_name)
     xml_path = find_inspr_xml(species_name)
-    xml_dict = None
     if tsv_path is None:
         logger.warning('inspr tsv not found for %s', species_name)
         return {'source': 'interproscan', 'species': species_name,
-                'file_count': 0, 'rows_inserted': 0, 'protein_ids': []}
-    file_count += 1
-    tsv_content = tsv_path.read_text(encoding='utf-8', errors='replace')
-    records = parse_interproscan_tsv(tsv_content)
-    logger.info('inspr parse %s: %d tsv rows', species_name, len(records))
+                'file_count': 0, 'rows_inserted': 0,
+                'skipped_unmapped': 0, 'protein_ids': []}
+    file_count = 1
+    records = parse_interproscan_tsv(
+        Path(tsv_path).read_text(encoding='utf-8', errors='replace'))
 
-    xml_dict = parse_interproscan_xml(
-        xml_path.read_text(encoding='utf-8', errors='replace')
-        if xml_path else None) if xml_path else None
-    if xml_dict is not None:
-        logger.info('inspr xml supplementary info: protein=%s signature=%d '
-                    'interpro=%d',
-                    xml_dict.get('protein_id'),
-                    len(xml_dict.get('signature') or {}),
-                    len(xml_dict.get('interpro') or {}))
+    xml_dict = None
+    if xml_path is not None:
+        xml_dict = parse_interproscan_xml(
+            Path(xml_path).read_text(encoding='utf-8', errors='replace'))
 
-    if records:
-        with transaction.atomic():
-            proteins = list({
-                rec.get('protein_accession') for rec in records})
-            if proteins:
-                InterproscanProtein.objects.bulk_create([
-                    InterproscanProtein(protein_id=p) for p in proteins],
-                    batch_size=1000, ignore_conflicts=True)
-            matches = []
-            for rec in records:
-                protein = rec['protein_accession']
-                match_fields = {k: v for k, v in rec.items() if k != 'protein_accession'}
-                matches.append(
-                    InterproscanMatch(
-                        protein=InterproscanProtein.objects.filter(
-                            protein_id=protein).first(),
-                        protein_accession=protein,
-                        **match_fields,
-                    ))
-            InterproscanMatch.objects.bulk_create(matches,
-                                                  batch_size=2000,
-                                                  ignore_conflicts=True)
-        rows_inserted += len(records)
-        protein_ids = list({rec.get('protein_accession') for rec in records
-                            if rec.get('protein_accession')})
-
+    v2_rows = []
+    for rec in records:
+        gene_ref = rec.get('protein_accession')
+        if not gene_ref:
+            continue
+        geneid, db_id = _resolve_gene(gene_ref)
+        if db_id is None:
+            skipped += 1
+            continue
+        accession = rec.get('signature_accession')
+        if not accession or accession == '-':
+            continue
+        protein_ids.append(gene_ref)
+        v2_rows.append((db_id, accession, _to_float(rec.get('score')),
+                        None, None, rec))
+    rows_inserted = _write_v2_rows('interproscan', v2_rows)
     return {'source': 'interproscan', 'species': species_name,
             'file_count': file_count, 'rows_inserted': rows_inserted,
-            'protein_ids': protein_ids,
+            'skipped_unmapped': skipped, 'protein_ids': protein_ids,
             'xml_attached': xml_dict is not None}

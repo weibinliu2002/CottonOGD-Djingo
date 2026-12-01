@@ -199,196 +199,271 @@ class InterproscanParserTests(TestCase):
         self.assertEqual(result['match']['PFAM-A']['evalue'], 1e-10)
         self.assertEqual(result['match']['PFAM-A']['score'], 1000.0)
 
+# =============================================================================
+# 查询 / API 测试（gene_annotation_v2 + annotation_entry + SQLite 字典）
+# =============================================================================
+import json
+import sqlite3
 
-# =============================================================================
-# 查询 / API 测试（表由 TestCase 自动建）
-# =============================================================================
+from django.db import connection
+
+
+def _create_v2_tables():
+    """测试库建 v2 关联表（非 Django 模型，需手动建）。annotation_source 由模型建表。"""
+    with connection.cursor() as c:
+        c.execute(
+            'CREATE TABLE IF NOT EXISTS annotation_entry ('
+            ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
+            ' accession VARCHAR(255) NOT NULL,'
+            ' name TEXT, description TEXT, category TEXT, metadata TEXT,'
+            ' source_id INTEGER NOT NULL)')
+        c.execute(
+            'CREATE TABLE IF NOT EXISTS gene_annotation_v2 ('
+            ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
+            ' gene_id INTEGER NOT NULL,'
+            ' annotation_entry_id INTEGER NOT NULL,'
+            ' annotation_run_id INTEGER,'
+            ' evalue DOUBLE, score DOUBLE, hit_rank INTEGER,'
+            ' extra TEXT, source_id INTEGER NOT NULL)')
+
+
+def _make_dict_index(tmp: str, sources: dict) -> None:
+    """构造临时 SQLite 字典索引：<tmp>/v1.0.0/<source>.sqlite + current 符号链接。"""
+    ver = Path(tmp) / 'v1.0.0'
+    ver.mkdir(parents=True, exist_ok=True)
+    for source, rows in sources.items():
+        conn = sqlite3.connect(str(ver / f'{source}.sqlite'))
+        conn.execute(
+            'CREATE TABLE dictionary (id INTEGER PRIMARY KEY AUTOINCREMENT, '
+            'accession TEXT, name TEXT, description TEXT, category TEXT, metadata TEXT)')
+        for acc, name, desc in rows:
+            conn.execute(
+                'INSERT INTO dictionary(accession, name, description, category, metadata)'
+                ' VALUES (?,?,?,?,?)', (acc, name, desc, source, None))
+        conn.commit()
+        conn.close()
+    current = Path(tmp) / 'current'
+    if current.exists() or current.is_symlink():
+        current.unlink()
+    os.symlink('v1.0.0', current)
+    os.environ['ANNOTATION_INDEX_DIR'] = str(tmp)
+
+
+def _set_v2(source_name: str, gene_id: int, accession: str,
+            evalue=None, score=None, extra=None) -> None:
+    """写入一条 v2 关联行（自动建 source/entry）。"""
+    from CottonOGD.models import AnnotationSource
+    src, _ = AnnotationSource.objects.get_or_create(name=source_name)
+    with connection.cursor() as c:
+        c.execute(
+            'INSERT INTO annotation_entry(accession, source_id) VALUES (%s, %s)',
+            [accession, src.id])
+        entry_id = c.lastrowid
+        c.execute(
+            'INSERT INTO gene_annotation_v2 '
+            '(gene_id, annotation_entry_id, evalue, score, hit_rank, extra, source_id)'
+            ' VALUES (%s,%s,%s,%s,%s,%s,%s)',
+            [gene_id, entry_id, evalue, score, None,
+             json.dumps(extra, ensure_ascii=False) if extra is not None else None,
+             src.id])
+
+
+def _make_gene(geneid: str):
+    from CottonOGD.models import GeneMaster, Species_info
+    species, _ = Species_info.objects.get_or_create(name='test_genome')
+    gene, _ = GeneMaster.objects.get_or_create(
+        geneid=geneid, defaults={'genome': species})
+    return gene
+
+
 class EggnogApiTests(TestCase):
-    @override_settings(FUNCTIONAL_ANNOTATION_ROOT=Path(tempfile.mkdtemp()))
     def setUp(self):
-        from CottonOGD.models import EggnogAnnotation
-        records = __import__('CottonOGD.server.annotations.functional',
-                             fromlist=['parse_emapper_annotations'])
-        tab = '\t'
-        # 21 列数据行（query, seed_ortholog, evalue, score, eggNOG_OGs,
-        # max_annot_lvl, COG_category, Description, Preferred_name, GOs, EC,
-        # KEGG_ko, KEGG_Pathway, KEGG_Module, KEGG_Reaction, KEGG_rclass,
-        # BRITE, KEGG_TC, CAZy, BiGG_Reaction, PFAMs）
-        cols = ['A_PROTEIN', 'seed1', '1e-15', '8.5', 'OG000000', '5.0',
-                '', '描述A', '名字A', 'GO_A,GO_B', 'EC1,EC2',
-                'KOG1', 'PKG1', 'M1', 'KRR1', 'B1', 'TC1', 'CAZY1',
-                '', 'BB1', 'PFAM_A']
-        data_lines = [tab.join(cols)]
-        header_lines = [
-            '#query' + tab + 'seed_ortholog\tevalue\tscore\teggNOG_OGs',
-            '#max_annot_lvl' + tab + 'COG_category\tDescription\tPreferred_name',
-            '#GOs\tEC\tKEGG_ko\tKEGG_Pathway\tKEGG_Module\tKEGG_Reaction',
-            '#KEGG_rclass\tBRITE\tKEGG_TC\tCAZy\tBiGG_Reaction\tPFAMs',
-        ]
-        text = '\n'.join(header_lines) + '\n' + '\n'.join(data_lines) + '\n'
-        parsed = records.parse_emapper_annotations(text)
-        self.assertEqual(len(parsed), 1)
-        EggnogAnnotation.objects.create(**parsed[0])
-        self.eggnog = EggnogAnnotation.objects.first()
+        _create_v2_tables()
+        self._tmp = tempfile.mkdtemp()
+        _make_dict_index(self._tmp, {'eggnog': [
+            ('KOG0001', 'OG preferred name', 'OG description'),
+        ]})
+        gene = _make_gene('GENE_A')
+        _set_v2('eggnog', gene.id, 'KOG0001', evalue=1e-15, score=8.5,
+                extra={'query': 'GENE_A.1', 'evalue': '1e-15',
+                       'eggNOG_OGs': 'KOG0001@1|root',
+                       'Description': 'OG description',
+                       'Preferred_name': 'OG preferred name'})
 
-    def test_eggnog_api_found(self):
-        client = APIClient()
-        resp = client.get(V1 + '/annotations/eggnog/',
-                          {'protein_id': 'A_PROTEIN'})
+    def tearDown(self):
+        os.environ.pop('ANNOTATION_INDEX_DIR', None)
+
+    def test_eggnog_by_protein_id(self):
+        resp = APIClient().get(V1 + '/annotations/eggnog/',
+                               {'protein_id': 'GENE_A.1'})
         self.assertEqual(resp.status_code, 200)
         assert_ok(resp)
         data = resp.json()['data']
         self.assertTrue(data['found'])
+        self.assertEqual(data['gene_id'], 'GENE_A')
         self.assertEqual(len(data['annotations']), 1)
         ann = data['annotations'][0]
-        self.assertEqual(ann['Description'], '描述A')
-        self.assertEqual(ann['GOs'], ['GO_A', 'GO_B'])
-        self.assertEqual(ann['EC'], ['EC1', 'EC2'])
-        self.assertEqual(ann['PFAMs'], ['PFAM_A'])
-        # 空值提示
-        self.assertIn('COG_category', data['empty_fields'])
+        self.assertEqual(ann['accession'], 'KOG0001')
+        self.assertEqual(ann['description'], 'OG description')
+        self.assertEqual(ann['name'], 'OG preferred name')
+        self.assertAlmostEqual(ann['evalue'], 1e-15)
 
-    def test_eggnog_api_missing(self):
-        client = APIClient()
-        resp = client.get(V1 + '/annotations/eggnog/', {'protein_id': 'NO_SUCH'})
-        self.assertEqual(resp.status_code, 200)
+    def test_eggnog_by_gene_id(self):
+        resp = APIClient().get(V1 + '/annotations/eggnog/', {'gene_id': 'GENE_A'})
+        assert_ok(resp)
+        self.assertTrue(resp.json()['data']['found'])
+
+    def test_eggnog_missing(self):
+        resp = APIClient().get(V1 + '/annotations/eggnog/', {'protein_id': 'NO_SUCH'})
         assert_ok(resp)
         data = resp.json()['data']
         self.assertFalse(data['found'])
         self.assertEqual(data['annotations'], [])
         self.assertEqual(data['missing_reason'], 'NO_EGGNOG_ANNOTATION')
 
-    def test_eggnog_api_missing_param_raises(self):
-        client = APIClient()
-        resp = client.get(V1 + '/annotations/eggnog/')
+    def test_eggnog_missing_param(self):
+        resp = APIClient().get(V1 + '/annotations/eggnog/')
         self.assertEqual(resp.status_code, 400)
         assert_error(resp, code=40001)
-        self.assertEqual(resp.json()['code'], 40001)
 
-    def test_eggnog_api_bulk_param(self):
-        client = APIClient()
-        resp = client.post(V1 + '/annotations/eggnog/',
-                           {'protein_id': ['A_PROTEIN', 'A_PROTEIN']})
-        self.assertEqual(resp.status_code, 200)
+    def test_eggnog_bulk_param(self):
+        resp = APIClient().post(V1 + '/annotations/eggnog/',
+                                {'protein_id': ['GENE_A.1', 'GENE_A.1']},
+                                format='json')
         assert_ok(resp)
         data = resp.json()['data']
-        self.assertIsInstance(data, dict)
-        self.assertTrue(data['found'])
-        self.assertEqual(data['annotations'][0]['query'], 'A_PROTEIN')
+        self.assertIsInstance(data, list)
+        self.assertTrue(data[0]['found'])
 
 
 class InterproscanApiTests(TestCase):
-    @override_settings(FUNCTIONAL_ANNOTATION_ROOT=Path(tempfile.mkdtemp()))
     def setUp(self):
-        from CottonOGD.models import InterproscanProtein, InterproscanMatch
-        p1 = InterproscanProtein.objects.create(protein_id='P1', md5='md1',
-                                                sequence_length=500)
-        # 3 条匹配：覆盖不同来源，验证过滤与分页
-        InterproscanMatch.objects.create(
-            protein=p1, protein_accession='P1', analysis='Pfam',
-            signature_accession='PFAM-A', signature_description='desc-A',
-            start=10, stop=20, score=1.5, interpro_accession='IPR000001',
-            interpro_description='desc-IPR', go_annotations='GO1,GO2',
-            pathway_annotations='TP1',
-        )
-        InterproscanMatch.objects.create(
-            protein=p1, protein_accession='P1', analysis='CDD',
-            signature_accession='CDD-X', signature_description='desc-X',
-            start=30, stop=40, score=2.0, interpro_accession='IPR000002',
-            interpro_description='desc-IPR2',
-        )
-        InterproscanMatch.objects.create(
-            protein=p1, protein_accession='P1', analysis='SMART',
-            signature_accession='SMART-Y', signature_description='desc-Y',
-            start=5, stop=15, score=0.8, interpro_accession='IPR000003',
-            interpro_description='desc-IPR3',
-        )
+        _create_v2_tables()
+        self._tmp = tempfile.mkdtemp()
+        _make_dict_index(self._tmp, {'interproscan': [
+            ('PF00001', 'Pfam sig name', 'Pfam sig desc'),
+            ('CDD-X', 'CDD sig name', 'CDD sig desc'),
+            ('SMART-Y', 'SMART sig name', 'SMART sig desc'),
+        ]})
+        gene = _make_gene('GENE_B')
+        self.gene = gene
+        _set_v2('interproscan', gene.id, 'PF00001', score=1.5,
+                extra={'database': 'Pfam', 'start': 10, 'stop': 20,
+                       'ipr_id': 'IPR000001', 'ipr_desc': 'desc-IPR',
+                       'go_annotations': 'GO1,GO2', 'pathway_annotations': 'TP1',
+                       'md5': 'md1', 'sequence_length': 500})
+        _set_v2('interproscan', gene.id, 'CDD-X', score=2.0,
+                extra={'database': 'CDD', 'start': 30, 'stop': 40,
+                       'ipr_id': 'IPR000002'})
+        _set_v2('interproscan', gene.id, 'SMART-Y', score=0.8,
+                extra={'database': 'SMART', 'start': 5, 'stop': 15,
+                       'ipr_id': 'IPR000003'})
 
-    def test_interproscan_matches_pagination(self):
-        client = APIClient()
-        resp = client.get(V1 + '/annotations/interproscan/matches/',
-                          {'protein_id': 'P1', 'limit': 2, 'offset': 0})
-        self.assertEqual(resp.status_code, 200)
+    def tearDown(self):
+        os.environ.pop('ANNOTATION_INDEX_DIR', None)
+
+    def test_matches_pagination(self):
+        resp = APIClient().get(V1 + '/annotations/interproscan/matches/',
+                               {'protein_id': 'GENE_B.1', 'limit': 2, 'offset': 0})
         assert_ok(resp)
         data = resp.json()['data']
         self.assertTrue(data['found'])
         self.assertEqual(data['total'], 3)
         self.assertEqual(len(data['items']), 2)
-        self.assertEqual(data['pagination']['has_more'], True)
-        # 第二页
-        resp2 = client.get(V1 + '/annotations/interproscan/matches/',
-                           {'protein_id': 'P1', 'limit': 2, 'offset': 2})
+        self.assertTrue(data['pagination']['has_more'])
+        resp2 = APIClient().get(V1 + '/annotations/interproscan/matches/',
+                                {'gene_id': 'GENE_B', 'limit': 2, 'offset': 2})
         data2 = resp2.json()['data']
         self.assertEqual(len(data2['items']), 1)
-        self.assertEqual(data2['pagination']['has_more'], False)
+        self.assertFalse(data2['pagination']['has_more'])
 
-    def test_interproscan_matches_analysis_filter(self):
-        client = APIClient()
-        resp = client.get(V1 + '/annotations/interproscan/matches/',
-                          {'protein_id': 'P1', 'analysis': 'CDD'})
-        assert_ok(resp)
+    def test_matches_fields_and_dict_description(self):
+        resp = APIClient().get(V1 + '/annotations/interproscan/matches/',
+                               {'protein_id': 'GENE_B'})
+        data = resp.json()['data']
+        item = next(i for i in data['items'] if i['signature_accession'] == 'PF00001')
+        self.assertEqual(item['analysis'], 'Pfam')
+        self.assertEqual(item['start'], 10)
+        self.assertEqual(item['stop'], 20)
+        self.assertEqual(item['description'], 'Pfam sig desc')
+        self.assertEqual(item['interpro_accession'], 'IPR000001')
+        self.assertEqual(item['go_annotations'], 'GO1,GO2')
+
+    def test_matches_analysis_filter(self):
+        resp = APIClient().get(V1 + '/annotations/interproscan/matches/',
+                               {'protein_id': 'GENE_B', 'analysis': 'CDD'})
         data = resp.json()['data']
         self.assertTrue(data['found'])
         self.assertEqual(data['total'], 1)
         self.assertEqual(data['items'][0]['analysis'], 'CDD')
-        # 未知来源 -> 无匹配状态
-        resp2 = client.get(V1 + '/annotations/interproscan/matches/',
-                           {'protein_id': 'P1', 'analysis': 'BLAST'})
-        data2 = resp2.json()['data']
-        self.assertFalse(data2['found'])
-        self.assertEqual(data2['missing_reason'], 'NO_INTERPROSCAN_MATCH')
+        resp2 = APIClient().get(V1 + '/annotations/interproscan/matches/',
+                                {'protein_id': 'GENE_B', 'analysis': 'BLAST'})
+        self.assertFalse(resp2.json()['data']['found'])
 
-    def test_interproscan_matches_missing_param(self):
-        client = APIClient()
-        resp = client.get(V1 + '/annotations/interproscan/matches/')
+    def test_missing_param(self):
+        resp = APIClient().get(V1 + '/annotations/interproscan/matches/')
         self.assertEqual(resp.status_code, 400)
         assert_error(resp, code=40001)
 
-    def test_interproscan_protein_api(self):
-        client = APIClient()
-        resp = client.get(V1 + '/annotations/interproscan/protein/',
-                          {'protein_id': 'P1'})
-        self.assertEqual(resp.status_code, 200)
+    def test_protein_info(self):
+        resp = APIClient().get(V1 + '/annotations/interproscan/protein/',
+                               {'protein_id': 'GENE_B'})
         assert_ok(resp)
         data = resp.json()['data']
         self.assertTrue(data['found'])
         self.assertEqual(data['protein']['md5'], 'md1')
         self.assertEqual(data['protein']['sequence_length'], 500)
 
-    def test_interproscan_protein_missing(self):
-        client = APIClient()
-        resp = client.get(V1 + '/annotations/interproscan/protein/',
-                          {'protein_id': 'NO_SUCH'})
+    def test_gene_matches_route(self):
+        resp = APIClient().get(
+            V1 + '/annotations/interproscan/matches/gene/GENE_B/')
         assert_ok(resp)
-        self.assertFalse(resp.json()['data']['found'])
+        data = resp.json()['data']
+        self.assertTrue(data['found'])
+        self.assertEqual(data['total_matches'], 3)
+        self.assertEqual(len(data['matches']), 3)
 
 
 class FunctionalStatusAndAnalysesApiTests(TestCase):
-    def test_functional_analyses_and_status(self):
+    def setUp(self):
+        _create_v2_tables()
+
+    def test_analyses_and_status(self):
         client = APIClient()
         resp = client.get(V1 + '/annotations/functional/analyses/')
-        self.assertEqual(resp.status_code, 200)
         assert_ok(resp)
         data = resp.json()['data']
-        # 17 种来源 + 分类
         self.assertEqual(len(data['analyses']), 17)
         self.assertIn('Pfam', [a['analysis'] for a in data['analyses']])
         self.assertEqual(len(data['classes']), 6)
 
         resp2 = client.get(V1 + '/annotations/functional/status/')
-        self.assertEqual(resp2.status_code, 200)
         assert_ok(resp2)
         status = resp2.json()['data']
-        self.assertIn('eggnog', status['stored'])
-        self.assertIn('interproscan_matches', status['stored'])
+        self.assertIn('eggnog_entries', status['stored'])
+        self.assertIn('interproscan_entries', status['stored'])
 
 
 # =============================================================================
-# 导入脚本测试（路径由配置驱动；临时目录放文件，验证只解析落库、原始文件保留）
+# 导入测试（解析 -> 写 gene_annotation_v2；原始文件保留）
 # =============================================================================
 class ImportFunctionalAnnotationTests(TestCase):
-    def test_import_parses_and_keeps_raw_files(self):
-        from CottonOGD.models import InterproscanProtein, InterproscanMatch
+    def setUp(self):
+        _create_v2_tables()
+
+    def _count_v2(self, source_name):
+        from CottonOGD.models import AnnotationSource
+        src = AnnotationSource.objects.filter(name=source_name).first()
+        if not src:
+            return 0
+        with connection.cursor() as c:
+            c.execute('SELECT COUNT(*) FROM gene_annotation_v2 WHERE source_id=%s',
+                      [src.id])
+            return c.fetchone()[0]
+
+    def test_import_writes_v2_and_keeps_raw_files(self):
+        for gid in ('X_PROTEIN', 'P2', 'P3'):
+            _make_gene(gid)
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             species = 'Gossypium_hirsutum'
@@ -399,8 +474,8 @@ class ImportFunctionalAnnotationTests(TestCase):
                 '#max_annot_lvl\tCOG_category\tDescription\tPreferred_name\n'
                 '#GOs\tEC\tKEGG_ko\tKEGG_Pathway\tKEGG_Module\tKEGG_Reaction\n'
                 '#KEGG_rclass\tBRITE\tKEGG_TC\tCAZy\tBiGG_Reaction\tPFAMs\n'
-                'X_PROTEIN\tseedX\t1e-10\t1.0\tOG001\t1\tCOG_X\t'
-                '\t\tGO_X,GO_Y\tECX\tKO_X\tPKX\tMX\tR_X\tRR_X\tB_X\tTC_X\t'
+                'X_PROTEIN\tseedX\t1e-10\t1.0\tOG001@1|root,OG001@2|b\t1\tCOG_X\t'
+                'descX\t\tGO_X,GO_Y\tECX\tKO_X\tPKX\tMX\tR_X\tRR_X\tB_X\tTC_X\t'
                 'CA_X\tBB_X\tPFAM_X\t\n',
                 encoding='utf-8')
             tsv_path = root / 'interproscan' / species / 'result.tsv'
@@ -411,56 +486,52 @@ class ImportFunctionalAnnotationTests(TestCase):
                 'P3\tmd5\t400\tCDD\tCDD-X\tdesc-X\t5\t15\t2.0\tT\t2026-01-01\t'
                 'IPR000002\tdesc-IPR2\t\t\n',
                 encoding='utf-8')
-            xml_path = root / 'interproscan' / species / 'inspr6.xml'
-            xml_path.write_text(
-                '<?xml version="1.0"?>\n<interproscan-version version="6.0.2.2">'
-                '<protein>'
-                '<sequence>MKQKGSQD</sequence><xref id="P2" name="X"/>'
-                '</protein><hit><signature ac="PFAM-A" name="Pfam A" '
-                'type="domain" library_release="5.0"/>'
-                '<entry id="IPR000001" description="d"/>'
-                '<locations><query_start>10</query_start><query_stop>20</query_stop>'
-                '<evalue>1e-5</evalue><score>100</score></locations>'
-                '</hit></interproscan-version>',
-                encoding='utf-8')
 
-            import django
-            from django.conf import settings
-            settings.FUNCTIONAL_ANNOTATION_ROOT = str(root)
-            settings.FUNCTIONAL_ANNOTATION_DEBUG_DIR = str(root)
+            from django.conf import settings as s
+            old_root = getattr(s, 'FUNCTIONAL_ANNOTATION_ROOT', '')
+            old_debug = getattr(s, 'FUNCTIONAL_ANNOTATION_DEBUG_DIR', '')
+            s.FUNCTIONAL_ANNOTATION_ROOT = str(root)
+            s.FUNCTIONAL_ANNOTATION_DEBUG_DIR = str(root)
             try:
                 from CottonOGD.server.annotations import functional
-                result = functional.import_functional_annotation(
-                    species, 'eggnog')
-                self.assertEqual(result['source'], 'eggnog')
-                self.assertEqual(result['file_count'], 1)
-                self.assertEqual(result['rows_inserted'], 1)
+                r1 = functional.import_functional_annotation(species, 'eggnog')
+                self.assertEqual(r1['source'], 'eggnog')
+                self.assertEqual(r1['file_count'], 1)
+                self.assertEqual(r1['rows_inserted'], 1)  # 一个 OG（去重）
+                self.assertEqual(self._count_v2('eggnog'), 1)
 
-                result2 = functional.import_functional_annotation(species, 'interproscan')
-                self.assertEqual(result2['source'], 'interproscan')
-                self.assertEqual(result2['rows_inserted'], 2)
-                self.assertTrue(result2['xml_attached'])
-                self.assertEqual(InterproscanProtein.objects.count(), 2)
-                self.assertEqual(InterproscanMatch.objects.count(), 2)
-                self.assertEqual(InterproscanMatch.objects.first().start, 10)
-                self.assertEqual(InterproscanMatch.objects.first().stop, 20)
+                r2 = functional.import_functional_annotation(species, 'interproscan')
+                self.assertEqual(r2['source'], 'interproscan')
+                self.assertEqual(r2['rows_inserted'], 2)
+                self.assertEqual(self._count_v2('interproscan'), 2)
 
-                # 原始文件保留（解析结果不替代原始数据）
+                # 坐标/evalue 存于 v2.extra
+                from CottonOGD.models import GeneMaster, AnnotationSource
+                p2 = GeneMaster.objects.get(geneid='P2')
+                src = AnnotationSource.objects.get(name='interproscan')
+                with connection.cursor() as c:
+                    c.execute(
+                        'SELECT extra FROM gene_annotation_v2 '
+                        'WHERE source_id=%s AND gene_id=%s',
+                        [src.id, p2.id])
+                    extra = json.loads(c.fetchone()[0])
+                self.assertEqual(extra['start'], '10')
+                self.assertEqual(extra['stop'], '20')
+
+                # 原始文件保留
                 self.assertTrue(emapper_path.exists())
                 self.assertTrue(tsv_path.exists())
-                self.assertTrue(xml_path.exists())
             finally:
-                from django.conf import settings as s2
-                settings.FUNCTIONAL_ANNOTATION_ROOT = str(
-                    Path(getattr(s2, 'FUNCTIONAL_ANNOTATION_ROOT', '')))
-                settings.FUNCTIONAL_ANNOTATION_DEBUG_DIR = str(
-                    Path(getattr(s2, 'FUNCTIONAL_ANNOTATION_DEBUG_DIR', '')))
+                s.FUNCTIONAL_ANNOTATION_ROOT = old_root
+                s.FUNCTIONAL_ANNOTATION_DEBUG_DIR = old_debug
 
     def test_import_missing_file_returns_empty(self):
         with tempfile.TemporaryDirectory() as d:
-            from django.conf import settings
-            settings.FUNCTIONAL_ANNOTATION_ROOT = str(Path(d))
-            settings.FUNCTIONAL_ANNOTATION_DEBUG_DIR = str(Path(d))
+            from django.conf import settings as s
+            old_root = getattr(s, 'FUNCTIONAL_ANNOTATION_ROOT', '')
+            old_debug = getattr(s, 'FUNCTIONAL_ANNOTATION_DEBUG_DIR', '')
+            s.FUNCTIONAL_ANNOTATION_ROOT = d
+            s.FUNCTIONAL_ANNOTATION_DEBUG_DIR = d
             try:
                 from CottonOGD.server.annotations import functional
                 result = functional.import_functional_annotation(
@@ -468,19 +539,15 @@ class ImportFunctionalAnnotationTests(TestCase):
                 self.assertEqual(result['file_count'], 0)
                 self.assertEqual(result['rows_inserted'], 0)
             finally:
-                from django.conf import settings as s2
-                settings.FUNCTIONAL_ANNOTATION_ROOT = str(
-                    Path(getattr(s2, 'FUNCTIONAL_ANNOTATION_ROOT', '')))
-                settings.FUNCTIONAL_ANNOTATION_DEBUG_DIR = str(
-                    Path(getattr(s2, 'FUNCTIONAL_ANNOTATION_DEBUG_DIR', '')))
+                s.FUNCTIONAL_ANNOTATION_ROOT = old_root
+                s.FUNCTIONAL_ANNOTATION_DEBUG_DIR = old_debug
 
 
 # =============================================================================
-# 导入脚本 CLI 冒烟（解析器 + 状态接口验证）
+# 导入脚本 CLI 冒烟
 # =============================================================================
 class ImportScriptSmokeTests(TestCase):
     def test_import_script_module_loads(self):
-        # 脚本仅在命令行执行（避免导入副作用）；这里验证模块可导入
         import importlib.util
         spec = importlib.util.spec_from_file_location(
             'import_functional_annotation',

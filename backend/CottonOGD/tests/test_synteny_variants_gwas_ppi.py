@@ -117,6 +117,38 @@ class SyntenyApiTests(_SyntenyBase):
         }, format='json'), code=40401)
         self.assertEqual(payload['data']['pairs'], [])
 
+    def test_genome_corrupt_json_structure_is_not_found(self):
+        # 产物损坏（JSON 顶层不是对象）时按“无该方向对”返回 404，而不是 500。
+        self.write_pair(data=[1, 2, 3])
+        assert_error(self.client.post(f'{V1}/synteny/genome/', {
+            'source': 'A', 'target': 'B',
+        }, format='json'), code=40401)
+
+    def test_genome_null_blocks_and_sankey(self):
+        # 部分版本产物把 blocks / sankey 写成 null，应归一为空结构。
+        data = dict(PAIR_DATA)
+        data['blocks'] = None
+        data['sankey'] = None
+        data['gene_index'] = None
+        self.write_pair(data=data)
+        payload = assert_ok(self.client.post(f'{V1}/synteny/genome/', {
+            'source': 'A', 'target': 'B',
+        }, format='json'))
+        self.assertEqual(payload['block_count'], 0)
+        self.assertEqual(payload['sankey'], {'nodes': [], 'links': []})
+
+    def test_genome_missing_ids_fall_back_to_request(self):
+        # 旧产物缺 source_id / target_id 时回退到请求参数。
+        data = dict(PAIR_DATA)
+        data.pop('source_id')
+        data.pop('target_id')
+        self.write_pair(data=data)
+        payload = assert_ok(self.client.post(f'{V1}/synteny/genome/', {
+            'source': 'A', 'target': 'B',
+        }, format='json'))
+        self.assertEqual(payload['source_id'], 'A')
+        self.assertEqual(payload['target_id'], 'B')
+
     def test_micro(self):
         self.write_pair()
         data = assert_ok(self.client.post(f'{V1}/synteny/micro/', {

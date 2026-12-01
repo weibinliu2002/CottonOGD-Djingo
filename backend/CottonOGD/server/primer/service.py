@@ -19,7 +19,6 @@ from CottonOGD.common.errors import (
     ValidationError,
 )
 from CottonOGD.common.subprocess import run_cmd
-from CottonOGD.server.files.gff_tabix import fetch_gene_coords
 from CottonOGD.server.genes.id_resolver import resolve_db_ids
 from CottonOGD.server.seq_fetch import fetch_region
 
@@ -67,15 +66,13 @@ def fetch_template(*, sequence=None, db_id=None,
             f'cannot resolve gene: gene_id={gene_id!r} genome_id={genome_id!r}')
     from CottonOGD.models import GeneMaster
 
-    gm = GeneMaster.objects.filter(id=db_ids[0]).first()
-    if gm is None:
+    gm = GeneMaster.objects.select_related('genome').filter(
+        id=db_ids[0]).first()
+    if gm is None or not (gm.chromosome and gm.start and gm.end):
         raise NotFoundError(
             f'gene coordinates not found for db_id={db_ids[0]}')
-    coords = fetch_gene_coords(gm.genome.name, gm.geneid)
-    if coords is None:
-        raise NotFoundError(
-            f'gene coordinates not found for db_id={db_ids[0]}')
-    seqid, start, end, strand = coords
+    seqid, start, end = gm.chromosome, gm.start, gm.end
+    strand = gm.strand or '+'
     genome_name = gm.genome.name if gm.genome else ''
     seq = fetch_region(genome_name, seqid, start, end, strand)
     if not seq:

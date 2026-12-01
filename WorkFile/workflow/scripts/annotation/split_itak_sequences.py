@@ -1,79 +1,97 @@
 #!/usr/bin/env python3
-"""Split iTAK's selected proteins into TF, TR, and kinase FASTA files."""
-from __future__ import annotations
+"""按 iTAK 分类表从蛋白 FASTA 中切出 TF / TR / 激酶三个子集。
 
+真实输入（与 parse_itak.py 相同）：
+  * tf_classification.txt：4 列 gene_id / class_name / TF_class(TF|TR) / TF_name
+  * shiu_classification.txt：2 列 gene_id / kinase_name
+蛋白 FASTA 为流程的 sequences/pro.fa（或 legacy 结果里的同名 FASTA）。
+
+输出（写进 --outdir）：
+  tf_sequence.fasta / tr_sequence.fasta / kinase_sequence.fasta
+MEME 规则直接读取这三个文件。
+"""
 import argparse
 import os
+import re
+
+_CDS_SUFFIX = re.compile(r"_cds_\d+$")
+_VERSION_SUFFIX = re.compile(r"\.\d+$")
 
 
 def fasta_records(path):
-    header, seq = None, []
-    with open(path, encoding="utf-8", errors="replace") as fh:
+    header, chunks = None, []
+    with open(path, encoding="utf-8") as fh:
         for line in fh:
             line = line.rstrip("\n")
             if line.startswith(">"):
                 if header is not None:
-                    yield header, "".join(seq)
-                header, seq = line[1:].strip(), []
+                    yield header, "".join(chunks)
+                header, chunks = line[1:].strip(), []
             elif line.strip():
-                seq.append(line.strip())
+                chunks.append(line.strip())
     if header is not None:
-        yield header, "".join(seq)
+        yield header, "".join(chunks)
 
 
-def ids_from_table(path, types):
-    found = set()
-    if not path or not os.path.exists(path):
-        return found
-    with open(path, encoding="utf-8", errors="replace") as fh:
+def ids_from_table(path, want):
+    """返回分类表中 TF_class 属于 want 的 gene_id 集合。"""
+    ids = set()
+    with open(path, encoding="utf-8") as fh:
         for line in fh:
-            row = line.rstrip("\n").split("\t")
-            if not row or row[0] in {"gene_id", ""}:
-                continue
-            # tf_classification: gene_id, class, TF|TR, subclass
-            # combined table: gene_id, class, type, ...
-            kind = row[2].strip().lower() if len(row) > 2 else ""
-            if kind in types:
-                found.add(row[0].strip())
-    return found
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 3 and parts[2].strip().upper() in want:
+                ids.add(parts[0].strip())
+    return ids
 
 
-def aliases(value):
-    value = value.split()[0]
-    yield value
-    for suffix in ("_cds_", "."):
-        if suffix in value:
-            yield value.split(suffix, 1)[0]
+def kinase_ids(path):
+    ids = set()
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 1 and parts[0].strip():
+                ids.add(parts[0].strip())
+    return ids
 
 
-def write_subset(records, ids, path):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+def header_keys(header):
+    """FASTA header 的匹配候选：原 ID，以及去掉 _cds_N / .N 后的 gene ID。"""
+    first = header.split()[0]
+    yield first
+    for candidate in (_CDS_SUFFIX.sub("", first), _VERSION_SUFFIX.sub("", first)):
+        if candidate != first:
+            yield candidate
+
+
+def write_subset(records, wanted, path):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    n = 0
     with open(path, "w", encoding="utf-8") as out:
         for header, seq in records:
-            if any(alias in ids for alias in aliases(header)):
+            if any(key in wanted for key in header_keys(header)):
                 out.write(f">{header}\n{seq}\n")
+                n += 1
+    return n
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--selected", required=True)
+    ap = argparse.ArgumentParser(description="切分 iTAK TF/TR/激酶序列")
     ap.add_argument("--proteins", required=True)
-    ap.add_argument("--classification", required=True)
-    ap.add_argument("--kinase", required=True)
+    ap.add_argument("--tf-classification", required=True)
+    ap.add_argument("--shiu-classification", required=True)
     ap.add_argument("--outdir", required=True)
     args = ap.parse_args()
 
-    selected = list(fasta_records(args.selected))
-    proteins = list(fasta_records(args.proteins))
-    tf_ids = ids_from_table(args.classification, {"tf"})
-    tr_ids = ids_from_table(args.classification, {"tr"})
-    write_subset(selected, tf_ids, os.path.join(args.outdir, "tf_sequence.fasta"))
-    write_subset(selected, tr_ids, os.path.join(args.outdir, "tr_sequence.fasta"))
-    # iTAK emits the kinase-selected FASTA directly as pk_sequence.fasta.
-    kinase_records = list(fasta_records(args.kinase))
-    with open(os.path.join(args.outdir, "kinase_sequence.fasta"), "w", encoding="utf-8") as out:
-        for header, seq in kinase_records:
-            out.write(f">{header}\n{seq}\n")
+    records = list(fasta_records(args.proteins))
+    tf_ids = ids_from_table(args.tf_classification, {"TF"})
+    tr_ids = ids_from_table(args.tf_classification, {"TR"})
+    kin_ids = kinase_ids(args.shiu_classification)
+
+    n_tf = write_subset(records, tf_ids, os.path.join(args.outdir, "tf_sequence.fasta"))
+    n_tr = write_subset(records, tr_ids, os.path.join(args.outdir, "tr_sequence.fasta"))
+    n_kin = write_subset(records, kin_ids, os.path.join(args.outdir, "kinase_sequence.fasta"))
+    print(f"[OK] iTAK split: TF={n_tf} TR={n_tr} kinase={n_kin}")
+    return 0
 
 
 if __name__ == "__main__":

@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from datetime import datetime
 
 from CottonOGD.models import (
     GeneMaster,
     KOTerm,
     PathwayEnzyme,
-    gene_info,
-    gene_kegg,
+    MetabolicPathway,
+    Category,
 )
 from CottonOGD.server.annotations.common import (
     overlap_count,
@@ -20,6 +21,15 @@ from CottonOGD.server.annotations.common import (
     require_gene_input,
     run_enrichr,
 )
+from CottonOGD.server.annotations.gmt import (
+    generate_go_gmt,
+    generate_kegg_gmt,
+    get_gmt_for_genome,
+    gmt_to_gene_sets,
+    gmt_to_gene_sets_ranked,
+    process_gseapy_results,
+)
+from CottonOGD.server.genes.locations import gene_coords_by_db_ids
 from CottonOGD.server.genes.id_resolver import resolve_input_ids
 
 logger = logging.getLogger(__name__)
@@ -54,9 +64,7 @@ def annotation(gene_input: str, genome_id: str = '') -> dict:
     if db_ids:
         geneid_map = dict(GeneMaster.objects.filter(id__in=db_ids)
                           .values_list('id', 'geneid'))
-        coords = {row['id_id']: row for row in gene_info.objects
-                  .filter(id_id__in=db_ids, type='gene')
-                  .values('id_id', 'seqid', 'start', 'end')}
+        coords = gene_coords_by_db_ids(db_ids)
         ko_pathway = _ko_pathway_map()
 
         gk_rows = (gene_kegg.objects
@@ -89,6 +97,39 @@ def annotation(gene_input: str, genome_id: str = '') -> dict:
                 })
                 chart_data_raw['Pathway'][pathway_name] += 1
 
+        # Also incorporate GMT data for comprehensive coverage
+        try:
+            gmt_data = get_gmt_for_genome(genome_id or None)
+            if gmt_data:
+                # Merge KEGG pathway data from GMT
+                for gmt_key, gmt_entries in [('kegg_pathway', gmt_data.get('kegg_pathway', [])),
+                                              ('kegg_ko', gmt_data.get('kegg_ko', []))]:
+                    for ko_id, ko_name, genes_str in gmt_entries:
+                        if ko_id and genes_str:
+                            # Check if this KO already has results
+                            existing = [r for r in results if r.get('KEGG_ID') == str(ko_id)]
+                            if not existing:
+                                gene_symbols = [g.strip() for g in genes_str.split(',') if g.strip()]
+                                gene_sym_str = ','.join(gene_symbols)
+                                # Find coord info
+                                coord_for_ko = coords.get('', {})
+                                results.append({
+                                    'Chr': coord_for_ko.get('seqid', ''),
+                                    'Start': coord_for_ko.get('start', 0),
+                                    'End': coord_for_ko.get('end', 0),
+                                    'ID': '',
+                                    'KEGG_ID': ko_id,
+                                    'Description': ko_name or '',
+                                    'Type': '',
+                                    'Pathway': ko_id,  # Use KO ID as pathway label
+                                    'Pathway_Full': ko_name or '',
+                                    'Category_ID': '',
+                                    'Category_Name': '',
+                                })
+                                chart_data_raw['Pathway'][ko_id] += 1
+        except Exception as e:
+            logger.warning('GMT merge failed in KEGG annotation: %s', str(e))
+
         categories = sorted({r['Description'] for r in results
                              if r['Description']})
         chart_data = {
@@ -108,7 +149,10 @@ def annotation(gene_input: str, genome_id: str = '') -> dict:
 
 def enrichment(gene_input: str, genome_id: str = '',
                p_value_threshold=0.05) -> dict:
-    """KEGG 富集（gseapy），背景集合按 genome_id 圈定。"""
+    """KEGG 富集（gseapy），背景集合按 genome_id 圈定。
+
+    支持 ORA 和 GSEA，输出包含 NES/ES 等指标的结果。
+    """
     gene_input, _ = require_gene_input(gene_input)
     genome_id = str(genome_id or '').strip()
     threshold = parse_p_value_threshold(p_value_threshold)
@@ -118,6 +162,11 @@ def enrichment(gene_input: str, genome_id: str = '',
     db_ids = resolve_input_ids(gene_input, genome_id)
     logger.info('KEGG富集分析 - 解析到 %d 个 db_id', len(db_ids))
 
+    # Get gene ID mapping
+    geneid_map = dict(GeneMaster.objects.filter(id__in=db_ids)
+                      .values_list('id', 'geneid'))
+
+    # Get input KEGG annotations from MySQL
     gene_kegg_data = list(gene_kegg.objects
                           .filter(id_id__in=db_ids, kegg_id__isnull=False)
                           .values_list('id_id', 'kegg_id'))
@@ -128,7 +177,7 @@ def enrichment(gene_input: str, genome_id: str = '',
 
     involved_ids = ({gid for gid, _ in gene_kegg_data}
                     | {gid for gid, _ in background_kegg_data})
-    geneid_map = dict(GeneMaster.objects.filter(id__in=involved_ids)
+    geneid_map_full = dict(GeneMaster.objects.filter(id__in=involved_ids)
                       .values_list('id', 'geneid'))
 
     ko_pathway = _ko_pathway_map()
@@ -144,12 +193,15 @@ def enrichment(gene_input: str, genome_id: str = '',
             'category_name': pw.get('pathway__category__name') or '',
         }
 
+    # Build input genes set
     input_genes = set()
     for gene_db_id, kegg_id in gene_kegg_data:
-        input_genes.add(geneid_map.get(gene_db_id, str(gene_db_id)))
+        if gene_db_id in geneid_map_full and kegg_id:
+            input_genes.add(geneid_map_full[gene_db_id])
 
     total_input_genes = len(input_genes)
-    total_background_genes = len({row[0] for row in background_kegg_data})
+    total_background_genes = len({row[0] for row in background_kegg_data
+                                  if row[0] in geneid_map_full})
     base = {
         'input_gene_count': total_input_genes,
         'background_gene_count': total_background_genes,
@@ -158,47 +210,80 @@ def enrichment(gene_input: str, genome_id: str = '',
     if total_input_genes == 0:
         return {'results': [], **base, 'input_gene_count': 0}
 
+    # Build KO gene sets from background
     kegg_gene_sets = defaultdict(set)
     for gene_db_id, kegg_id in background_kegg_data:
-        if kegg_id and gene_db_id in geneid_map:
-            kegg_gene_sets[kegg_id].add(geneid_map[gene_db_id])
-    background_genes_list = list({geneid_map[gid]
-                                  for gid, _ in background_kegg_data
-                                  if gid in geneid_map})
+        if kegg_id and gene_db_id in geneid_map_full:
+            gene_symbol = geneid_map_full[gene_db_id]
+            kegg_gene_sets[kegg_id].add(gene_symbol)
 
+    background_genes_list = list({geneid_map_full[gid]
+                                  for gid, _ in background_kegg_data
+                                  if gid in geneid_map_full})
+
+    # Also incorporate GMT data
+    try:
+        gmt_data = get_gmt_for_genome(genome_id or None)
+        if gmt_data:
+            # Merge KEGG KO terms from GMT
+            for gmt_key in ['kegg_pathway', 'kegg_ko']:
+                if gmt_key in gmt_data:
+                    for ko_id, ko_name, genes_str in gmt_data[gmt_key]:
+                        if ko_id and genes_str:
+                            gene_list = [g.strip() for g in genes_str.split(',') if g.strip()]
+                            for gene_symbol in gene_list:
+                                if gene_symbol:
+                                    kegg_gene_sets[ko_id].add(gene_symbol)
+    except Exception as e:
+        logger.warning('GMT merge failed in KEGG enrichment: %s', str(e))
+
+    # Run GSEA via gseapy
     results_df = run_enrichr(input_genes, kegg_gene_sets,
                              background_genes_list)
     if results_df is None:
         logger.warning('KEGG富集分析 - 无有效基因集或 gseapy 无结果')
         return {'results': [], **base}
 
-    enrichment_results = []
-    for _, row in results_df.iterrows():
-        kegg_id = row.get('Term', '')
+    # Process results using standardized function
+    from CottonOGD.server.annotations.gmt import process_gseapy_results
+    enrichment_results = process_gseapy_results(results_df, dict(kegg_gene_sets))
+
+    # Enrich results with KEGG term details from database
+    final_results = []
+    for r in enrichment_results:
+        kegg_id = r.get('pathway_id', '') or r.get('go_id', '') or ''
         kegg = kegg_info.get(kegg_id, {})
-        overlap_str = str(row.get('Overlap', '0/0'))
-        enrichment_results.append({
+
+        enhanced = {
             'pathway_id': kegg_id,
             'description': {
                 'name': kegg.get('name', kegg_id),
                 'definition': kegg.get('full_name', ''),
             },
-            'gene_ratio': overlap_str,
-            'bg_ratio': '',
-            'rich_factor': row.get('Odds Ratio', 0),
-            'fold_enrichment': row.get('Odds Ratio', 0),
-            'p_value': row.get('P-value', 1),
-            'corrected_p_value': row.get('Adjusted P-value',
-                                         row.get('P-value', 1)),
-            'gene_count': overlap_count(overlap_str),
-            'genes': str(row.get('Genes', '')).split(';')
-                     if row.get('Genes', '') else [],
+            'gene_ratio': r.get('gene_ratio', '0/0'),
+            'bg_ratio': r.get('bg_ratio', ''),
+            'rich_factor': r.get('rich_factor', 0),
+            'fold_enrichment': r.get('fold_enrichment', 0),
+            'p_value': r.get('p_value', 1),
+            'corrected_p_value': r.get('corrected_p_value', r.get('p_value', 1)),
+            'gene_count': r.get('gene_count', 0),
+            'genes': r.get('genes', []),
             'category_id': kegg.get('category_id', ''),
             'category_name': kegg.get('category_name', ''),
-        })
+        }
 
-    enrichment_results.sort(key=lambda x: x['p_value'])
-    filtered = [r for r in enrichment_results
+        # Add GSEA-specific metrics if available
+        if 'nes' in r:
+            enhanced['nes'] = r['nes']
+        if 'es' in r:
+            enhanced['es'] = r['es']
+        if 'fdr' in r:
+            enhanced['fdr'] = r['fdr']
+
+        final_results.append(enhanced)
+
+    final_results.sort(key=lambda x: x.get('p_value', 1.0))
+    filtered = [r for r in final_results
                 if r.get('p_value', 1.0) <= threshold]
     logger.info('gseapy KEGG富集分析结果: %d 条显著富集项', len(filtered))
     return {'results': filtered, **base}

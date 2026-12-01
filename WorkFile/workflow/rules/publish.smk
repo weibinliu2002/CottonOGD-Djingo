@@ -1,6 +1,11 @@
-"""Publish results into backend/data/Genome and backend/data/genome."""
+"""把序列产物发布到 backend/data/{Genome,genome}（软链优先，不覆盖真实文件）。"""
 
 rule publish:
+    """发布各类型序列到后端数据目录。
+
+    输入: validated 标记、genome、规范化 GFF、7 类序列、3 类最长序列、metadata。
+    输出: publish/manifest.json + publish.done。
+    """
     input:
         validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
         genome=lambda w: spath(w, "genome"),
@@ -26,12 +31,12 @@ rule publish:
         script=os.path.join(BASE_DIR, "workflow", "scripts", "publish", "publish.py"),
         sequences_dir=os.path.join(RESULTS_DIR, "{species}", "sequences"),
         longest_dir=os.path.join(RESULTS_DIR, "{species}", "longest"),
-        type_dir=PATHS.get("genome_by_type", ""),
-        species_dir=os.path.join(PATHS.get("genome_by_species", ""), "{species}"),
-        overwrite="--overwrite" if config.get("publish", {}).get("overwrite", False) else "",
-        bgzip=TOOLS.get("bgzip", "bgzip"),
-        tabix=TOOLS.get("tabix", "tabix"),
-        samtools=TOOLS.get("samtools", "samtools"),
+        type_dir=PATHS["genome_by_type"],
+        species_dir=os.path.join(PATHS["genome_by_species"], "{species}"),
+        overwrite="--overwrite" if config["publish"]["overwrite"] else "",
+        bgzip=TOOLS["bgzip"],
+        tabix=TOOLS["tabix"],
+        samtools=TOOLS["samtools"],
     threads: 2
     resources:
         mem_mb=resource("qc", "mem_mb") or 8000

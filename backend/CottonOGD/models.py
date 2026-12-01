@@ -126,8 +126,13 @@ class SpeciesUploadState(models.Model):
 class GeneMaster(models.Model):
     id = models.BigAutoField(primary_key=True)
     geneid = models.CharField(max_length=200,unique=False)
-    genome = models.ForeignKey(Species_info, on_delete=models.CASCADE, to_field='name')
+    genome = models.ForeignKey(Species_info, on_delete=models.CASCADE)
     alias = models.CharField(max_length=200, blank=True, null=True, verbose_name='检索名',unique=True)
+    # 基因坐标（由 gene_assembly 回填；GFF 的 seqid/start/end/strand）
+    chromosome = models.CharField(max_length=100, blank=True, null=True, verbose_name='染色体')
+    start = models.IntegerField(blank=True, null=True, verbose_name='起始位置')
+    end = models.IntegerField(blank=True, null=True, verbose_name='终止位置')
+    strand = models.CharField(max_length=10, blank=True, null=True, verbose_name='链方向')
     created_at = models.DateTimeField(auto_now_add=True)
     class Meta:
         db_table = 'genemaster'  # 确保表名与导入数据匹配
@@ -137,10 +142,15 @@ class GeneMaster(models.Model):
         indexes = [
             models.Index(fields=['geneid']),
             models.Index(fields=['genome']),
+            models.Index(fields=['genome', 'chromosome', 'start'],
+                         name='genemaster_region_idx'),
+            # 跨基因组区间检索（genome_id 为空）走 chromosome-first 索引
+            models.Index(fields=['chromosome', 'start'],
+                         name='genemaster_chrom_start_idx'),
         ]
     def save(self, *args, **kwargs):
-        # 自动生成 alias
-        self.alias = f"{self.genome_id}::{self.geneid}"
+        # 自动生成 alias：genome_id_geneid（genome_id 为 species.id）
+        self.alias = f"{self.genome_id}_{self.geneid}"
         super().save(*args, **kwargs)
     def __str__(self):
         return f"{self.genome.name}:{self.geneid}"
@@ -150,6 +160,11 @@ class TranscriptMaster(models.Model):
     id_id = models.IntegerField(default='0')
     transcriptid = models.CharField(max_length=200,unique=False)
     genome = models.ForeignKey(Species_info, on_delete=models.CASCADE, to_field='id')
+    # 转录本坐标（由 gene_assembly 的 mRNA 行回填）
+    chromosome = models.CharField(max_length=100, blank=True, null=True, verbose_name='染色体')
+    start = models.IntegerField(blank=True, null=True, verbose_name='起始位置')
+    end = models.IntegerField(blank=True, null=True, verbose_name='终止位置')
+    strand = models.CharField(max_length=10, blank=True, null=True, verbose_name='链方向')
     class Meta:
         db_table = 'transcriptmaster'  # 确保表名与导入数据匹配
         constraints = [
@@ -158,6 +173,8 @@ class TranscriptMaster(models.Model):
         indexes = [
             models.Index(fields=['transcriptid']),
             models.Index(fields=['genome']),
+            models.Index(fields=['genome', 'chromosome', 'start'],
+                         name='transcript_region_idx'),
         ]
     def save(self, *args, **kwargs):
         # 自动生成 alias
@@ -233,32 +250,6 @@ class GenomeTissue(models.Model):
             """)
         return cls.objects.count()
     
-
-
-class gene_info(models.Model):
-    id=models.BigAutoField(primary_key=True)
-    #id = models.OneToOneField(GeneMaster, on_delete=models.CASCADE, to_field='id',primary_key=True)
-    id_id = models.IntegerField(default='0')
-    #geneid_id=models.CharField(max_length=200,unique=False,default='0')
-    #parent_id=models.CharField(max_length=200,unique=False,default='0')
-    genome = models.ForeignKey(Species_info, on_delete=models.CASCADE, to_field='id') 
-    seqid = models.CharField(max_length=100)
-    source = models.CharField(max_length=100)
-    type = models.CharField(max_length=100)
-    start = models.IntegerField()
-    end = models.IntegerField()
-    strand = models.CharField(max_length=10)
-    phase = models.CharField(max_length=10)
-    value = models.CharField(max_length=10)
-    attributes = models.TextField(blank=True, null=True)
-    class Meta:
-        db_table = 'gene_assembly'
-        indexes = [
-            models.Index(fields=['id_id']),
-            models.Index(fields=['seqid','start','end'], name='idx_seqid_start_end'),
-        ]
-    def __str__(self):
-        return self.geneid.geneid
 
 
 class AnnotationSource(models.Model):
@@ -690,7 +681,7 @@ class OrthofinderDuplication(models.Model):
 # ======================================================================
 # 基因组结构变异（Genome SV）数据模型
 #
-# 设计依据：docs/Genome_SV_数据库设计说明.md
+# 设计依据：docs/backend/topics/genome_sv.md
 # SyRI 成对比较被纵向拆分：
 #   - 结构重排（SR：SYN/INV/TRANS/INVTR/DUP/INVDP）→ SyriSR
 #   - 序列级注释（SEQ：INS/DEL/CPG/CPL/HDR/TDM）   → SyriSeq
@@ -1163,135 +1154,6 @@ class FileRecord(models.Model):
         return f'{resolve_storage_root()}/{owner_id}/{relative_path or ""}'
 
 
-# =============================================================================
-# eggNOG-mapper / InterProScan 功能注释（原始记录落库，文件路径只在后端配置）
-# =============================================================================
-class EggnogAnnotation(models.Model):
-    """eggNOG-mapper 2.1.13 emapper.annotations 单行（一蛋白一条）。
-
-    保留全部 21 列原始值；多值字段（GOs/KEGG_*/EC/CAZy/PFAMs 等）另存
-    拆分后的 *_list JSON 列，原始 ',' 连接串不动。
-    eggNOG_OGs 是 eggNOG 自身 OG，与 OrthoFinder 的 OG 无关。
-    """
-    query = models.CharField(max_length=200, db_index=True)   # 输入蛋白 ID
-    genome = models.ForeignKey(
-        Species_info, on_delete=models.CASCADE, to_field='name',
-        related_name='eggnog_annotations', blank=True, null=True)
-    seed_ortholog = models.CharField(max_length=200, blank=True, null=True)
-    evalue = models.FloatField(blank=True, null=True)
-    score = models.FloatField(blank=True, null=True)
-    eggnog_ogs = models.TextField(blank=True, null=True)      # eggNOG_OGs 原始
-    max_annot_lvl = models.CharField(max_length=200, blank=True, null=True)
-    cog_category = models.CharField(max_length=100, blank=True, null=True)
-    description = models.TextField(blank=True, null=True)
-    preferred_name = models.CharField(max_length=200, blank=True, null=True)
-    gos = models.TextField(blank=True, null=True)
-    ec = models.TextField(blank=True, null=True)
-    kegg_ko = models.TextField(blank=True, null=True)
-    kegg_pathway = models.TextField(blank=True, null=True)
-    kegg_module = models.TextField(blank=True, null=True)
-    kegg_reaction = models.TextField(blank=True, null=True)
-    kegg_rclass = models.TextField(blank=True, null=True)
-    brite = models.TextField(blank=True, null=True)
-    kegg_tc = models.TextField(blank=True, null=True)
-    cazy = models.TextField(blank=True, null=True)
-    bigg_reaction = models.TextField(blank=True, null=True)
-    pfams = models.TextField(blank=True, null=True)
-    # 拆分后的多值列表（query 为唯一键，一行一 list）
-    gos_list = models.JSONField(blank=True, null=True)
-    kegg_ko_list = models.JSONField(blank=True, null=True)
-    kegg_pathway_list = models.JSONField(blank=True, null=True)
-    ec_list = models.JSONField(blank=True, null=True)
-    cazy_list = models.JSONField(blank=True, null=True)
-    pfams_list = models.JSONField(blank=True, null=True)
-    cog_category_list = models.JSONField(blank=True, null=True)
-    # 其余多值字段（module/reaction/rclass/brite/tc/bigg/ogs）统一存 extra_lists
-    extra_lists = models.JSONField(blank=True, null=True)
-    emapper_version = models.CharField(max_length=50, blank=True, null=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        db_table = 'eggnog_annotation'
-        indexes = [
-            models.Index(fields=['query']),
-            models.Index(fields=['genome']),
-        ]
-
-    def __str__(self):
-        return self.query
-
-
-class InterproscanProtein(models.Model):
-    """InterProScan XML 中的蛋白级信息（TSV 之外补充 sequence/xref）。"""
-    protein_id = models.CharField(max_length=200, db_index=True)
-    genome = models.ForeignKey(
-        Species_info, on_delete=models.CASCADE, to_field='name',
-        related_name='interproscan_proteins', blank=True, null=True)
-    md5 = models.CharField(max_length=32, blank=True, null=True)
-    sequence_length = models.IntegerField(blank=True, null=True)
-    sequence = models.TextField(blank=True, null=True)        # XML sequence
-    xref_id = models.CharField(max_length=200, blank=True, null=True)
-    xref_name = models.CharField(max_length=500, blank=True, null=True)
-    library_release = models.CharField(max_length=50, blank=True, null=True)
-    interproscan_version = models.CharField(max_length=50, blank=True, null=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        db_table = 'interproscan_protein'
-        indexes = [
-            models.Index(fields=['protein_id']),
-            models.Index(fields=['genome']),
-        ]
-
-    def __str__(self):
-        return self.protein_id
-
-
-class InterproscanMatch(models.Model):
-    """InterProScan TSV 15 列单行匹配（不去重、保留全部来源证据）。
-
-    Start/Stop 保留原值供结构域可视化；Score 含义随 analysis 而异
-    （E-value/bitscore/无），故只存原始值不统一解释。
-    额外保留 MD5/sequence_length（TSV）与 sequence（XML 补充），
-    与蛋白级基础信息 InterproscanProtein 关联，避免信息丢失。
-    """
-    protein = models.ForeignKey(
-        InterproscanProtein, on_delete=models.CASCADE,
-        db_column='protein_id', related_name='matches')
-    protein_accession = models.CharField(max_length=200, db_index=True)
-    md5 = models.CharField(max_length=32, blank=True, null=True)
-    sequence_length = models.IntegerField(blank=True, null=True)
-    analysis = models.CharField(max_length=50, db_index=True)  # 原始 Analysis 名
-    signature_accession = models.CharField(max_length=100, db_index=True)
-    signature_description = models.TextField(blank=True, null=True)
-    start = models.IntegerField()
-    stop = models.IntegerField()
-    score = models.FloatField(blank=True, null=True)
-    status = models.CharField(max_length=10, blank=True, null=True)
-    date = models.CharField(max_length=20, blank=True, null=True)
-    sequence = models.TextField(blank=True, null=True)        # XML 补充序列
-    interpro_accession = models.CharField(max_length=20, blank=True, null=True,
-                                          db_index=True)
-    interpro_description = models.TextField(blank=True, null=True)
-    go_annotations = models.TextField(blank=True, null=True)
-    pathway_annotations = models.TextField(blank=True, null=True)
-    # XML 补充：signature 类型/名称、match evalue、InterPro 条目 type/name
-    signature_name = models.CharField(max_length=200, blank=True, null=True)
-    signature_type = models.CharField(max_length=50, blank=True, null=True)
-    match_evalue = models.FloatField(blank=True, null=True)
-    match_score = models.FloatField(blank=True, null=True)
-    interpro_name = models.CharField(max_length=500, blank=True, null=True)
-    interpro_type = models.CharField(max_length=50, blank=True, null=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        db_table = 'interproscan_match'
-        indexes = [
-            models.Index(fields=['protein_accession', 'analysis']),
-            models.Index(fields=['interpro_accession']),
-            models.Index(fields=['signature_accession']),
-        ]
-
-    def __str__(self):
-        return (f'{self.protein_accession}:{self.analysis}:'
-                f'{self.signature_accession}')
+# eggNOG-mapper / InterProScan 功能注释不再单独建表：
+# 关系与证据（evalue/score/坐标）统一落 gene_annotation_v2 + annotation_entry，
+# 描述性字段由 SQLite 注释字典按 accession 提供（见 server/annotations/functional.py）。

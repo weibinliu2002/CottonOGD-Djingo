@@ -1,4 +1,8 @@
-"""Per-genome TF/TR/Kinase phylogeny using the iTAK tree runner."""
+"""每个基因组的 TF/TR/激酶系统发育树（iTAK tree runner）。
+
+itak_phylogeny: 输入 validated 标记、pro.fa、iTAK 分类表；
+                输出 phylogeny/phylogeny.done。
+"""
 
 _PHYLO = config.get("phylogeny", {}) or {}
 

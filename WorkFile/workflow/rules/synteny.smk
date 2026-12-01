@@ -1,4 +1,9 @@
-"""Genome synteny (gene-level MCscan via jcvi) rule module.
+"""基因组共线性（jcvi gene-level MCscan）。
+
+prepare_synteny_input: 输入 longest/pro_longest.fasta + genes.fixed.gff；
+                       输出 synteny/input/{genome}.{pep,bed}。
+run_synteny: 输入两个基因组的 pep/bed；输出 {source}_to_{target}/synteny.json + 图。
+
 
 For each id_map genome pair this module:
 
@@ -24,22 +29,19 @@ the protein FASTA line up (isoform suffix stripped by prepare_synteny_input).
 """
 import os
 
-synteny_cfg = config.get("synteny", {})
-SYNTENY_ENABLED = synteny_cfg.get("enabled", False)
+synteny_cfg = config["synteny"]
+SYNTENY_ENABLED = synteny_cfg["enabled"]
 
 if SYNTENY_ENABLED:
     BASE = config["base_dir"]
-    RESULTS = os.path.join(BASE, config.get("results_dir", "results"))
-    SYNTENY_ROOT = synteny_cfg.get("results_dir",
-                                   os.path.join(RESULTS, "synteny"))
+    RESULTS = os.path.join(BASE, config["results_dir"])
+    SYNTENY_ROOT = synteny_cfg["results_dir"]
     GENOME_DIR = config["paths"]["genome_by_species"]
     PAIRS_TSV = os.path.join(BASE, "metadata", "cotton_core_liftover_pairs.tsv")
     SYN_SCRIPTS = os.path.join(BASE, "workflow", "scripts", "synteny")
-    PYTHON = synteny_cfg.get("python",
-                             "/data/web/CottonOGD/OGD/backend/venv/bin/python")
-    JCVI_PYTHON = synteny_cfg.get(
-        "jcvi_python", "/data/web/CottonOGD/OGD/backend/venv/bin/python")
-    CPUS = synteny_cfg.get("cpus", 8)
+    PYTHON = synteny_cfg["python"]
+    JCVI_PYTHON = synteny_cfg["jcvi_python"]
+    CPUS = synteny_cfg["cpus"]
 
     def _read_pairs():
         import csv
@@ -51,14 +53,12 @@ if SYNTENY_ENABLED:
                             f"{p['source_id']}_to_{p['target_id']}")
 
     def _synteny_targets():
-        which = synteny_cfg.get("pairs", "test")  # 'test' | 'all' | list
+        which = synteny_cfg["pairs"]  # 'test' | 'all' | list
         allp = _read_pairs()
         if which == "all":
             return allp
         if which == "test":
-            test = synteny_cfg.get("test_pairs",
-                                   [("G.hirsutumAD1_TM-1_HAU_v1.1",
-                                     "G.hirsutumAD1_TM-1_HAU_v1")])
+            test = synteny_cfg["test_pairs"]
             res = []
             for (s, t) in test:
                 for p in allp:
@@ -125,7 +125,7 @@ if SYNTENY_ENABLED:
             cpus=CPUS,
         threads: CPUS
         resources:
-            mem_mb=synteny_cfg.get("mem_mb", 16000)
+            mem_mb=synteny_cfg["mem_mb"]
         shell:
             """
             set -euo pipefail

@@ -1,13 +1,12 @@
-"""Functional annotation: eggNOG/GO/KEGG, iTAK, UniProt and InterProScan.
+"""功能注释：eggNOG/GO/KEGG、iTAK、UniProt、InterProScan。
 
-Each branch is independently switchable under modules.functional_annotation.
-The master switch disables all four branches; a missing optional input (for
-example a species without a protein FASTA) fails early in validate_input.
+四个分支由 modules.functional_annotation 独立开关；主开关关闭时整体不进入 DAG。
+真实数据默认只开 eggNOG 与 iTAK，UniProt/InterProScan 在流程外基于去重蛋白集运行。
 """
 import os
 
-_FA = config.get("modules", {}).get("functional_annotation", {})
-_FA_ENABLED = bool(_FA.get("enabled", True))
+_FA = config["modules"]["functional_annotation"]
+_FA_ENABLED = bool(_FA["enabled"])
 
 
 # UniProt BLASTP has also been run for part of the collection outside this
@@ -51,7 +50,7 @@ def uniprot_hits(wildcards):
 
 def annotation_proteins(wildcards):
     """Protein FASTA used as query for all annotation tools."""
-    if _FA.get("use_longest_proteins", False):
+    if _FA["use_longest_proteins"]:
         return os.path.join(RESULTS_DIR, wildcards.species, "longest", "pro_longest.fasta")
     return os.path.join(RESULTS_DIR, wildcards.species, "sequences", "pro.fa")
 
@@ -72,8 +71,13 @@ def eggnog_annotations(wildcards):
 
 
 if _FA_ENABLED:
-    if _FA.get("eggnog", True):
+    if _FA["eggnog"]:
         rule run_eggnog:
+            """运行 eggNOG-mapper。
+
+            输入: 蛋白 FASTA + validated 标记。
+            输出: eggnog/{species}.emapper.{annotations,hits,seed_orthologs}。
+            """
             input:
                 proteins=annotation_proteins,
                 validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
@@ -84,12 +88,12 @@ if _FA_ENABLED:
             params:
                 outdir=os.path.join(RESULTS_DIR, "{species}", "annotation", "eggnog"),
                 prefix="{species}",
-                mapper=TOOLS.get("eggnog_mapper", "emapper.py"),
-                data_dir=TOOLS.get("eggnog_data_dir", ""),
+                mapper=TOOLS["eggnog_mapper"],
+                data_dir=TOOLS["eggnog_data_dir"],
                 temp_dir=os.path.join(RESULTS_DIR, "{species}", "annotation", "eggnog", "tmp"),
                 python=PYTHON,
                 script=os.path.join(BASE_DIR, "workflow", "scripts", "annotation", "run_eggnog.sh"),
-            threads: _FA.get("eggnog_threads", 16)
+            threads: _FA["eggnog_threads"]
             resources:
                 mem_mb=resource("eggnog", "mem_mb") or 32000
             shell:
@@ -101,6 +105,11 @@ if _FA_ENABLED:
                 """
 
         rule parse_eggnog:
+            """解析 eggNOG 注释。
+
+            输入: .emapper.annotations（legacy 或本次产物）。
+            输出: GOannotation.tsv、KOannotation.tsv、eggnog.tsv。
+            """
             input:
                 # Either the legacy result (run_eggnog skipped) or this run's output.
                 annotations=eggnog_annotations,
@@ -112,11 +121,11 @@ if _FA_ENABLED:
                 python=PYTHON,
                 script=os.path.join(BASE_DIR, "workflow", "scripts", "annotation", "parse_eggnog.py"),
                 vendor=os.path.join(BASE_DIR, "workflow", "scripts", "vendor", "parse_eggNOG.py"),
-                go_obo=TOOLS.get("go_obo", ""),
-                kegg_desc=TOOLS.get("kegg_pathway_desc", ""),
+                go_obo=TOOLS["go_obo"],
+                kegg_desc=TOOLS["kegg_pathway_desc"],
                 cache_dir=os.path.join(BASE_DIR, "workflow", "cache", "kegg"),
-                orgs=",".join(_FA.get("eggnog_kegg_orgs", ["all"])),
-                offline="--offline" if _FA.get("eggnog_offline", False) else "",
+                orgs=",".join(_FA["eggnog_kegg_orgs"]),
+                offline="--offline" if _FA["eggnog_offline"] else "",
             threads: 1
             resources:
                 mem_mb=resource("qc", "mem_mb") or 8000
@@ -130,7 +139,7 @@ if _FA_ENABLED:
                     --orgs {params.orgs} {params.offline}
                 """
 
-    if _FA.get("itak", True):
+    if _FA["itak"]:
         # `run_itak` emits three files, but only tf/shiu feed `parse_itak`; the
         # combined table is kept for reference. Snakemake still has to produce
         # it, so reuse must cover all three or the rule is not skipped at all.
@@ -142,6 +151,12 @@ if _FA_ENABLED:
             )
 
         rule run_itak:
+            """iTAK 分类。
+
+            输入: 蛋白 FASTA（annotation_proteins）、validate 完成标记。
+            输出: itak/ 下的 TF/kinase 分类表与 tf/tr/kinase 三个序列 FASTA。
+            若 legacy 结果齐全则直接复制分类表（只读，不移动/删除），跳过 iTAK 计算。
+            """
             input:
                 proteins=annotation_proteins,
                 validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
@@ -149,36 +164,44 @@ if _FA_ENABLED:
                 tf=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "tf_classification.txt"),
                 shiu=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "shiu_classification.txt"),
                 combined=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "tf_tr_kinase_with_uniprot.txt"),
+                tf_seq=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "tf_sequence.fasta"),
+                tr_seq=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "tr_sequence.fasta"),
+                kinase_seq=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "kinase_sequence.fasta"),
             params:
                 outdir=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak"),
                 prefix="{species}",
-                python=TOOLS.get("itak_python", PYTHON),
-                itak=TOOLS.get("itak", "iTAK.py"),
+                python=TOOLS["itak_python"],
+                itak=TOOLS["itak"],
                 script=os.path.join(BASE_DIR, "workflow", "scripts", "annotation", "run_itak.sh"),
-                # Adopt finished legacy results instead of recomputing; the
-                # legacy dirs are read-only, so copy and never move/delete.
+                # 复用 legacy iTAK 结果时只复制三张分类表。
                 legacy_tf=lambda w: legacy_file("itak", w.species, _ITAK_FILES["tf"], _ITAK_DIRS),
                 legacy_shiu=lambda w: legacy_file("itak", w.species, _ITAK_FILES["shiu"], _ITAK_DIRS),
                 legacy_combined=lambda w: legacy_file("itak", w.species, _ITAK_FILES["combined"], _ITAK_DIRS),
-            threads: _FA.get("itak_threads", 8)
+            threads: _FA["itak_threads"]
             resources:
                 mem_mb=resource("itak", "mem_mb") or 8000
             shell:
                 """
                 set -euo pipefail
                 mkdir -p {params.outdir}
+                skip=0
                 if [ -n "{params.legacy_tf}" ] && [ -n "{params.legacy_shiu}" ] && [ -n "{params.legacy_combined}" ]; then
-                    echo "[INFO] adopting legacy iTAK results for {params.prefix}"
-                    cp -n "{params.legacy_tf}" {output.tf}
-                    cp -n "{params.legacy_shiu}" {output.shiu}
-                    cp -n "{params.legacy_combined}" {output.combined}
-                    exit 0
+                    echo "[INFO] 复用 legacy iTAK 结果: {params.prefix}"
+                    cp -f "{params.legacy_tf}" {output.tf}
+                    cp -f "{params.legacy_shiu}" {output.shiu}
+                    cp -f "{params.legacy_combined}" {output.combined}
+                    skip=1
                 fi
                 bash {params.script} {input.proteins} {params.outdir} {params.prefix} \
-                    {threads} {params.python} {params.itak}
+                    {threads} {params.python} {params.itak} "$skip"
                 """
 
         rule parse_itak:
+            """整理 iTAK 分类表。
+
+            输入: itak/tf_classification.txt、shiu_classification.txt。
+            输出: itak/itak.tsv。
+            """
             input:
                 tf=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "tf_classification.txt"),
                 shiu=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "shiu_classification.txt"),
@@ -197,8 +220,13 @@ if _FA_ENABLED:
                     --out {output.tsv}
                 """
 
-    if _FA.get("uniprot", True):
+    if _FA["uniprot"]:
         rule run_uniprot:
+            """UniProt BLASTP（默认关闭）。
+
+            输入: 蛋白 FASTA + validated 标记。
+            输出: uniprot/best_hits.m8。
+            """
             input:
                 proteins=annotation_proteins,
                 validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
@@ -207,11 +235,11 @@ if _FA_ENABLED:
             params:
                 outdir=os.path.join(RESULTS_DIR, "{species}", "annotation", "uniprot"),
                 tmp=os.path.join(RESULTS_DIR, "{species}", "annotation", "uniprot", "tmp"),
-                db=TOOLS.get("uniprot_db", ""),
-                blastp=TOOLS.get("blastp", "blastp"),
-                evalue=_FA.get("uniprot_evalue", "1e-5"),
+                db=TOOLS["uniprot_db"],
+                blastp=TOOLS["blastp"],
+                evalue=_FA["uniprot_evalue"],
                 script=os.path.join(BASE_DIR, "workflow", "scripts", "annotation", "run_uniprot.sh"),
-            threads: _FA.get("uniprot_threads", 16)
+            threads: _FA["uniprot_threads"]
             resources:
                 mem_mb=resource("uniprot", "mem_mb") or 16000
             shell:
@@ -222,6 +250,11 @@ if _FA_ENABLED:
                 """
 
         rule parse_uniprot:
+            """解析 BLASTP 命中。
+
+            输入: best_hits.m8（legacy 或本次产物）。
+            输出: uniprot/Final_Annotation.tsv。
+            """
             input:
                 # Either the legacy hit table (run_uniprot skipped) or this run's output.
                 m8=uniprot_hits,
@@ -230,7 +263,7 @@ if _FA_ENABLED:
             params:
                 python=PYTHON,
                 script=os.path.join(BASE_DIR, "workflow", "scripts", "annotation", "parse_uniprot.py"),
-                fasta=TOOLS.get("uniprot_fasta", ""),
+                fasta=TOOLS["uniprot_fasta"],
             threads: 1
             resources:
                 mem_mb=resource("qc", "mem_mb") or 16000
@@ -241,8 +274,13 @@ if _FA_ENABLED:
                     --uniprot-fasta {params.fasta} --out {output.tsv}
                 """
 
-    if _FA.get("interproscan", True):
+    if _FA["interproscan"]:
         rule run_interproscan:
+            """InterProScan（默认关闭）。
+
+            输入: 蛋白 FASTA + validated 标记。
+            输出: interproscan/{species}.tsv。
+            """
             input:
                 proteins=annotation_proteins,
                 validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
@@ -251,9 +289,9 @@ if _FA_ENABLED:
             params:
                 outdir=os.path.join(RESULTS_DIR, "{species}", "annotation", "interproscan"),
                 prefix="{species}",
-                interproscan=TOOLS.get("interproscan", "interproscan.sh"),
+                interproscan=TOOLS["interproscan"],
                 script=os.path.join(BASE_DIR, "workflow", "scripts", "annotation", "run_interproscan.sh"),
-            threads: _FA.get("interproscan_threads", 16)
+            threads: _FA["interproscan_threads"]
             resources:
                 mem_mb=resource("interpro", "mem_mb") or 16000
             shell:
@@ -264,6 +302,11 @@ if _FA_ENABLED:
                 """
 
         rule parse_interproscan:
+            """整理 InterProScan 结果。
+
+            输入: interproscan/{species}.tsv。
+            输出: interproscan/interproscan.tsv。
+            """
             input:
                 tsv=os.path.join(RESULTS_DIR, "{species}", "annotation", "interproscan", "{species}.tsv"),
             output:

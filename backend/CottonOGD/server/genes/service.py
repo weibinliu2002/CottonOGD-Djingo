@@ -12,8 +12,7 @@ from CottonOGD.models import (
     gene_go,
     gene_kegg,
 )
-from CottonOGD.server.annotation_search import get_annotation
-from CottonOGD.server.Go_kegg_search import go_annotation, kegg_annotation
+from CottonOGD.server.annotations.gene import get_annotation
 from CottonOGD.server.files.gff_tabix import fetch_rows_by_db_ids
 from CottonOGD.server.genes import id_resolver
 from CottonOGD.server.seq_fetch import fetch_by_id, fetch_region
@@ -40,13 +39,44 @@ def parse_mrna_ids(attributes: str) -> list[str]:
     return []
 
 
+def _go_rows_by_db_ids(db_ids: list) -> list[dict]:
+    """按 db_id 取 GO 注释（gene_go + GoTerm），字段与前端约定一致。"""
+    rows = (gene_go.objects
+            .filter(id_id__in=db_ids, go_id__isnull=False)
+            .values('id_id', 'go_id_id', 'go_id__name', 'go_id__namespace',
+                    'go_id__definition'))
+    return [{
+        'id_id': row['id_id'],
+        'go_id': row['go_id_id'],
+        'name': row['go_id__name'] or '',
+        'namespace': row['go_id__namespace'] or '',
+        'description': row['go_id__definition'] or '',
+    } for row in rows]
+
+
+def _kegg_rows_by_db_ids(db_ids: list) -> list[dict]:
+    """按 db_id 取 KEGG 注释（gene_kegg + KOTerm），字段与前端约定一致。"""
+    rows = (gene_kegg.objects
+            .filter(id_id__in=db_ids, kegg_id__isnull=False)
+            .values('id_id', 'kegg_id', 'kegg_id__name', 'kegg_id__full_name',
+                    'kegg_id__ec_number', 'kegg_id__is_enzyme'))
+    return [{
+        'id_id': row['id_id'],
+        'kegg_id': row['kegg_id'],
+        'name': row['kegg_id__name'] or '',
+        'description': row['kegg_id__full_name'] or '',
+        'ec_number': row['kegg_id__ec_number'] or '',
+        'is_enzyme': row['kegg_id__is_enzyme'],
+    } for row in rows]
+
+
 def gene_summary(db_ids: list, *, with_gff: bool = True,
                  with_go: bool = True, with_kegg: bool = True) -> dict:
     """轻量基因摘要：注释 + GFF 行 + GO/KEGG 注释。
 
-    GFF 行优先从 tabix 索引随机检索（data/Genome/gff/{genome}.gff.gz +
-    .tbi），避免扫描 MySQL gene_assembly（~2.45 亿行，COUNT 即超时）；
-    索引缺失或无匹配时回退 ORM。
+    GFF 行仍从 tabix 索引随机检索（data/Genome/gff/{genome}.gff.gz +
+    .tbi），以便展示 gene/mRNA/CDS/exon 等完整特征；索引缺失或无匹配时
+    返回空行。
 
     热加载：with_gff/with_go/with_kegg 默认 True 保持向后兼容；
     调用方可将其置 False 先返回基础注释（geneid_result），再由独立
@@ -59,10 +89,8 @@ def gene_summary(db_ids: list, *, with_gff: bool = True,
     annotation_result = get_annotation(db_ids)
 
     gff_rows = _gff_rows_by_db_ids(db_ids) if with_gff else []
-    go_rows = (list(gene_go.objects.filter(id_id__in=db_ids).values())
-               if with_go else [])
-    kegg_rows = (list(gene_kegg.objects.filter(id_id__in=db_ids).values())
-                 if with_kegg else [])
+    go_rows = _go_rows_by_db_ids(db_ids) if with_go else []
+    kegg_rows = _kegg_rows_by_db_ids(db_ids) if with_kegg else []
 
     return {
         'geneid_result': list(annotation_result),
@@ -73,11 +101,7 @@ def gene_summary(db_ids: list, *, with_gff: bool = True,
 
 
 def _gff_rows_by_db_ids(db_ids: list) -> list[dict]:
-    """按 db_id 列表取 GFF 行。
-
-    委托 server.files.gff_tabix.fetch_rows_by_db_ids：tabix 随机检索优先，
-    缺失索引或无匹配时回退 MySQL gene_assembly，保留旧字段与行为。
-    """
+    """按 db_id 列表取 GFF 行（tabix 随机检索，含全部子特征）。"""
     return fetch_rows_by_db_ids(db_ids)
 
 
@@ -135,8 +159,8 @@ def gene_detail(db_ids: list) -> dict:
         'gene_seq': gene_seq_text,
         'geneid_result': list(annotation_result),
         'gff_data': list(gff_qs),
-        'gene_go_result': list(go_annotation(db_ids)),
-        'gene_kegg_result': list(kegg_annotation(db_ids)),
+        'gene_go_result': _go_rows_by_db_ids(db_ids),
+        'gene_kegg_result': _kegg_rows_by_db_ids(db_ids),
         'mrna_transcripts': mrna_transcripts,
         'jbrowse_url': jbrowse_url,
     }

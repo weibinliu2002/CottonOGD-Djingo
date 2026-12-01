@@ -69,7 +69,8 @@ def build_all_core_maps():
     """
     print('一次性加载全部 genemaster...')
     with connection.cursor() as c:
-        c.execute('SELECT id, geneid, genome_id FROM genemaster')
+        c.execute('SELECT gm.id, gm.geneid, s.name FROM genemaster gm '
+                  'JOIN species s ON s.id = gm.genome_id')
         rows = c.fetchall()
     geneid_to_dbid = {}
     geneid_to_genome = {}
@@ -290,11 +291,18 @@ def write_records(source_map, hits, gene_ids, source_id, batch_size=5000):
 
 
 def dedup_hits(hits):
-    """按 (gene_dbid, entry_id/acc) 去重，保持顺序。"""
+    """按 (gene_dbid, entry_id/acc, extra) 去重，保持顺序。
+
+    extra 参与去重：同一签名在不同坐标命中属于不同匹配，需保留原始记录；
+    dict 形式的 extra 先序列化为可哈希字符串。
+    """
     seen = set()
     result = []
     for hit in hits:
-        key = (hit[0], hit[1])
+        extra_key = hit[5]
+        if isinstance(extra_key, dict):
+            extra_key = json.dumps(extra_key, sort_keys=True, ensure_ascii=False)
+        key = (hit[0], hit[1], extra_key)
         if key not in seen:
             seen.add(key)
             result.append(hit)
@@ -387,28 +395,6 @@ def pre_scan_uniprot():
     print(f'  uniprot 扩展后映射: {len(seq_uniprot)} 条')
     return seq_uniprot
 
-def _parse_interpro_tsv(internal_to_rows):
-    """解析 InterProScan tsv（59 行大文件，列序见 tsv 头）。"""
-    line_count = 0
-    with open(args.interpro_file, encoding='utf-8', errors='replace') as f:
-        for line in f:
-            line_count += 1
-            row = line.rstrip('\n').split('\t')
-            if len(row) < 6:
-                continue
-            internal_id = row[0]
-            accession = row[4].strip()
-            if not accession or accession == '-':
-                continue
-            database = row[3].strip() if len(row) > 3 else ''
-            ipr_id = row[11].strip() if len(row) > 11 and row[11] != '-' else ''
-            ipr_desc = row[12].strip() if len(row) > 12 and row[12] != '-' else ''
-            extra = json.dumps(
-                {'database': database, 'ipr_id': ipr_id, 'ipr_desc': ipr_desc,
-                 'query_internal': internal_id}, ensure_ascii=False)
-            internal_to_rows[internal_id].append((accession, extra))
-    return line_count
-
 def pre_scan_interpro():
     """一次性预扫描 InterProScan tsv：tsv 每行对应一个成员数据库的命中，
     覆盖全部成员数据库（Pfam/SMART/PROSITE/CDD 等），accession 保留成员库命名空间。"""
@@ -428,9 +414,19 @@ def pre_scan_interpro():
             database = row[3].strip() if len(row) > 3 else ''
             ipr_id = row[11].strip() if len(row) > 11 and row[11] != '-' else ''
             ipr_desc = row[12].strip() if len(row) > 12 and row[12] != '-' else ''
+            # 保留原始坐标与证据字段（Start/Stop 供结构域可视化，evalue 落证据列）
+            def _col(i):
+                v = row[i].strip() if len(row) > i else ''
+                return '' if v == '-' else v
             extra = json.dumps(
                 {'database': database, 'ipr_id': ipr_id, 'ipr_desc': ipr_desc,
-                 'query_internal': internal_id}, ensure_ascii=False)
+                 'query_internal': internal_id,
+                 'signature_accession': accession,
+                 'start': _col(6), 'stop': _col(7),
+                 'evalue': _col(8), 'status': _col(9), 'date': _col(10),
+                 'go_annotations': _col(13), 'pathway_annotations': _col(14),
+                 'md5': _col(1), 'sequence_length': _col(2)},
+                ensure_ascii=False)
             internal_to_rows[internal_id].append((accession, extra))
     print(f'  扫描行数: {line_count}, 涉及内部ID: {len(internal_to_rows)}')
     return dict(internal_to_rows)
@@ -532,7 +528,8 @@ def import_interpro(source_map, internal_to_dbids, internal_to_rows):
         for accession, extra_json in rows:
             matched_lines += 1
             for dbid in dbids:
-                key = (dbid, accession)
+                # 同一签名在不同坐标出现视为不同匹配，保留原始记录（含 start/stop）
+                key = (dbid, accession, extra_json)
                 if key in seen_hits:
                     continue
                 seen_hits.add(key)

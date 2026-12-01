@@ -10,7 +10,6 @@ from rest_framework.decorators import api_view
 from CottonOGD.common.errors import InvalidValueError, ValidationError
 from CottonOGD.common.response import ok, paginated, v1_api
 from CottonOGD.server.annotations import dictionary, functional, go, kegg
-from CottonOGD.server.annotations.gene.matches import get_gene_interproscan_matches
 
 
 def _param(request, *names, default=''):
@@ -186,93 +185,75 @@ def _int_or_zero(value):
 
 
 # =============================================================================
-# eggNOG-mapper / InterProScan 功能注释接口（蛋白 ID 定位，符合任务六）
 # =============================================================================
+# eggNOG-mapper / InterProScan 功能注释接口
+# （关系/证据来自 gene_annotation_v2，描述来自 SQLite 字典；支持基因/蛋白 ID）
+# =============================================================================
+def _key_input(request, *names):
+    """取第一个非空定位键（gene_id/protein_id/query/db_id）。"""
+    source = request.query_params if request.method == 'GET' else request.data
+    for name in names:
+        value = source.get(name)
+        if value not in (None, ''):
+            return value
+    return ''
+
+
 @api_view(['GET', 'POST'])
 @v1_api
 def eggnog_annotation(request):
-    """单个蛋白（query/蛋白质 ID）的 eggNOG 注释（一蛋白一行，全部 21 列 + 拆分列表）。
+    """基因/蛋白的 eggNOG 注释（id 与证据来自 v2，OG 描述来自 eggnog 字典）。
 
-    GET ``?protein_id=xxx``（或 ``?query=xxx``）
-    POST ``{"protein_id": "xxx"}``
-    返回 {code:0, data:{protein_id, found, query, annotations:[...], empty_fields}}
+    GET ``?protein_id=xxx`` / ``?gene_id=xxx`` / ``?db_id=123``（query 亦兼容）
+    POST ``{"protein_id": "xxx"}`` 或 ``{"protein_id": ["a","b"]}``（批量）
+    返回 {code:0, data:{protein_id, gene_id, db_id, found, annotations:[...]}}
     无注释 found=False（数据缺失属正常状态，不报错）。
     """
-    if request.method == 'POST':
-        raw = request.data.get('protein_id')
-        if raw in (None, ''):
-            raw = request.data.get('query')
-        if raw in (None, ''):
-            raise ValidationError('protein_id is required')
-        if isinstance(raw, list):
-            protein_ids = [str(x).strip() for x in raw if str(x).strip()]
-            if not protein_ids:
-                raise ValidationError('protein_id list is empty')
-            # 多蛋白：逐个查询并合并为结果列表（每个元素含 protein_id 字段）
-            merged = [functional.get_eggnog_annotation(pid)
-                      for pid in protein_ids]
-            return ok(merged)
-        protein_id = str(raw).strip()
-    else:
-        protein_id = _param(request, 'protein_id', 'query', default='')
-        if not protein_id:
-            raise ValidationError('protein_id or query is required')
-        protein_id = str(protein_id)
-    return ok(functional.get_eggnog_annotation(protein_id))
+    raw = _key_input(request, 'protein_id', 'query', 'gene_id', 'db_id')
+    if raw in (None, ''):
+        raise ValidationError('protein_id or gene_id is required')
+    if isinstance(raw, list):
+        keys = [str(x).strip() for x in raw if str(x).strip()]
+        if not keys:
+            raise ValidationError('protein_id list is empty')
+        return ok([functional.get_eggnog_annotation(k) for k in keys])
+    return ok(functional.get_eggnog_annotation(str(raw).strip()))
 
 
 @api_view(['GET', 'POST'])
 @v1_api
 def interproscan_protein(request):
-    """单个蛋白的 InterProScan 基础信息（蛋白级 MD5/长度/xref/版本等）。"""
-    if request.method == 'POST':
-        protein_id = request.data.get('protein_id')
-        if protein_id in (None, ''):
-            raise ValidationError('protein_id is required')
-        protein_id = str(protein_id)
-    else:
-        protein_id = _param(request, 'protein_id', default='')
-        if not protein_id:
-            raise ValidationError('protein_id is required')
-        protein_id = str(protein_id)
-    return ok(functional.get_interproscan_protein(protein_id))
+    """基因/蛋白的 InterProScan 基础信息（MD5/序列长度，取自 v2.extra）。"""
+    key = _key_input(request, 'protein_id', 'gene_id', 'db_id')
+    if key in (None, ''):
+        raise ValidationError('protein_id or gene_id is required')
+    return ok(functional.get_interproscan_protein(str(key).strip()))
 
 
 @api_view(['GET', 'POST'])
 @v1_api
 def interproscan_matches(request):
-    """单个蛋白的 InterProScan 全部匹配记录（逐行保留原始证据，可按 Analysis 过滤 + 分页）。
+    """基因/蛋白的 InterProScan 全部匹配（v2 + 字典，按分析库过滤 + 分页）。
 
-    GET ``?protein_id=xxx&analysis=Pfam&limit=200&offset=0``
+    GET ``?protein_id=xxx&analysis=Pfam&limit=200&offset=0``（gene_id/db_id 亦可）
     POST ``{"protein_id":"xxx","analysis":"Pfam","limit":200,"offset":0}``
-    返回分页结构：{protein_id, found, analysis, total, items, pagination}
-    无匹配 found=False（normal 数据缺失状态）。
+    返回分页结构：{protein_id, gene_id, db_id, found, analysis, total, items, pagination}
     """
-    if request.method == 'POST':
-        protein_id = request.data.get('protein_id')
-        if protein_id in (None, ''):
-            raise ValidationError('protein_id is required')
-        protein_id = str(protein_id)
-        analysis = request.data.get('analysis', '') or ''
-        limit = request.data.get('limit', 200)
-        offset = request.data.get('offset', 0)
-    else:
-        protein_id = _param(request, 'protein_id', default='')
-        if not protein_id:
-            raise ValidationError('protein_id is required')
-        protein_id = str(protein_id)
-        analysis = _param(request, 'analysis', default='')
-        limit = _param(request, 'limit', default='200')
-        offset = _param(request, 'offset', default='0')
-
+    key = _key_input(request, 'protein_id', 'gene_id', 'db_id')
+    if key in (None, ''):
+        raise ValidationError('protein_id or gene_id is required')
+    source = request.query_params if request.method == 'GET' else request.data
+    analysis = source.get('analysis', '') or ''
+    limit = source.get('limit', 200)
+    offset = source.get('offset', 0)
     return ok(functional.get_interproscan_matches(
-        protein_id, analysis=analysis, limit=limit, offset=offset))
+        str(key).strip(), analysis=analysis, limit=limit, offset=offset))
 
 
 @api_view(['GET', 'POST'])
 @v1_api
 def functional_status(request):
-    """功能注释整体状态（eggNOG/InterProScan 文件路径配置 + 落库统计）。"""
+    """功能注释整体状态（v2 关联统计 + 字典可用性 + 路径配置）。"""
     return ok(functional.functional_status())
 
 
@@ -285,27 +266,14 @@ def functional_analyses(request):
 
 @api_view(['GET', 'POST'])
 @v1_api
-def gene_interproscan_matches(request):
-    """单个基因（gene_id）的 InterProScan 全部匹配（基因级只读查询，不改分析流程）。
+def gene_interproscan_matches(request, gene_id=None):
+    """单个基因的 InterProScan 全部匹配（v2 + 字典，供基因详情页坐标回填）。
 
-    映射链路与统一注释导入一致：gene_id -> db_id -> internal_id（SequenceIDs.txt）->
-    protein accession（intrtproscan_mapped.tsv）-> inspr6.tsv 原始匹配行（流式读取）。
-    保留真实 Start/Stop、Analysis 具体库名、签名/InterPro accession 与描述、GO/Pathway；
-    不去重，保留同一蛋白全部匹配。
-
-    GET ``?gene_id=xxx``
-    POST ``{"gene_id": "xxx"}``
-    返回 {gene_id, found, db_id, protein_accessions, matches, total_matches, source,
-    missing_reason?}；无匹配 found=False（正常状态，不报错）。
+    GET ``?gene_id=xxx`` 或路径 ``/gene/<gene_id>/``  POST ``{"gene_id": "xxx"}``
+    返回 {gene_id, found, db_id, protein_accessions, matches, total_matches, source}；
+    无匹配 found=False（正常状态，不报错）。
     """
-    if request.method == 'POST':
-        gene_id = request.data.get('gene_id')
-        if gene_id in (None, ''):
-            raise ValidationError('gene_id is required')
-        gene_id = str(gene_id)
-    else:
-        gene_id = _param(request, 'gene_id', default='')
-        if not gene_id:
-            raise ValidationError('gene_id is required')
-        gene_id = str(gene_id)
-    return ok(get_gene_interproscan_matches(gene_id))
+    key = gene_id or _key_input(request, 'gene_id', 'protein_id', 'db_id')
+    if key in (None, ''):
+        raise ValidationError('gene_id is required')
+    return ok(functional.get_gene_interproscan_matches(str(key).strip()))

@@ -99,21 +99,23 @@ if config.get("meme", {}).get("enabled", False):
     _targets.extend(os.path.join(RESULTS_DIR, _sid, "meme", "meme.done")
                     for _sid in _sample_ids)
 
-rule meme_species_all:
-    """Run per-genome MEME for every selected species."""
-    input:
-        expand(os.path.join(RESULTS_DIR, "{species}", "meme", "meme.done"),
-               species=_sample_ids)
+if config.get("meme", {}).get("enabled", False):
+    rule meme_species_all:
+        """对每个选中物种运行 MEME。"""
+        input:
+            expand(os.path.join(RESULTS_DIR, "{species}", "meme", "meme.done"),
+                   species=_sample_ids)
 
 
-rule itak_phylogeny_all:
-    """Run per-genome TF/TR/Kinase phylogeny for every selected species."""
-    input:
-        expand(os.path.join(RESULTS_DIR, "{species}", "phylogeny", "phylogeny.done"),
-               species=_sample_ids)
+if config.get("phylogeny", {}).get("enabled", False):
+    rule itak_phylogeny_all:
+        """对每个选中物种运行 TF/TR/激酶系统发育树。"""
+        input:
+            expand(os.path.join(RESULTS_DIR, "{species}", "phylogeny", "phylogeny.done"),
+                   species=_sample_ids)
 
 
 rule all:
-    """Build every requested per-species output plus the batch summary."""
+    """默认目标：所有选中物种的产物 + 批量汇总。"""
     input:
         _targets

@@ -156,7 +156,7 @@ def main():
                     tm_genes[row[0]] = row[1]
                 
                 # 获取 genemaster
-                cursor.execute("SELECT geneid, id FROM genemaster WHERE genome_id = %s", (species_name,))
+                cursor.execute("SELECT geneid, id FROM genemaster WHERE genome_id = %s", (species_id,))
                 for row in cursor.fetchall():
                     gm_genes[row[0]] = row[1]
             

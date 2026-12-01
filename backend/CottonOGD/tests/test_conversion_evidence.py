@@ -12,7 +12,7 @@ from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIClient
 
 from CottonOGD.models import (
-    GeneMaster, Species_info, TranscriptMaster, gene_info,
+    GeneMaster, Species_info, TranscriptMaster,
 )
 from CottonOGD.server.conversion import evidence as ev
 from CottonOGD.tests.helpers import assert_ok
@@ -95,9 +95,6 @@ class EvidenceViewTest(TestCase):
         self.sa = Species_info.objects.create(name=SP_A, alias='alias-a')
         self.sb = Species_info.objects.create(name=SP_B, alias='alias-b')
         self.gm_a = GeneMaster.objects.create(geneid='GanoA1', genome=self.sa)
-        gene_info.objects.create(id_id=self.gm_a.id, genome=self.sa, seqid='Chr1',
-                                 source='x', type='gene', start=100, end=200,
-                                 strand='+', phase='.', value='.')
         # 目标基因：网站基因级 ID + 转录本 ID（OrthoFinder 用）
         self.gm_b1 = GeneMaster.objects.create(geneid='GanoB1', genome=self.sb)
         self.gm_b2 = GeneMaster.objects.create(geneid='GanoB2', genome=self.sb)

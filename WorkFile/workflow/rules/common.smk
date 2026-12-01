@@ -7,10 +7,10 @@ import os
 import re
 import yaml
 
-BASE_DIR = os.path.abspath(config.get("base_dir", os.getcwd()))
+BASE_DIR = os.path.abspath(config["base_dir"])
 # 结果根目录（即 ``results/``）。Summary 报表、OrthoFinder 聚合目录等
 # 跨基因组产物仍放这里；各基因组的产物统一放在 RESULTS_DIR（results/genome/）下。
-RESULTS_ROOT = os.path.join(BASE_DIR, config.get("results_dir", "results"))
+RESULTS_ROOT = os.path.join(BASE_DIR, config["results_dir"])
 # 单个基因组的结果目录：所有按物种拆分的产物（qc/longest/sequences/annotation/
 # publish/jbrowse/blast/upload 等）都落在这个子目录下，按功能与基因组两级归类。
 RESULTS_DIR = os.path.join(RESULTS_ROOT, "genome")
@@ -19,14 +19,14 @@ RESULTS_DIR = os.path.join(RESULTS_ROOT, "genome")
 def genome_dir(species):
     """返回单个基因组结果目录（RESULTS_DIR/{species}）。"""
     return os.path.join(RESULTS_DIR, species)
-TOOLS = config.get("tools", {})
-PATHS = config.get("paths", {})
-PYTHON = TOOLS.get("python", "python3")
+TOOLS = config["tools"]
+PATHS = config["paths"]
+PYTHON = TOOLS["python"]
 try:
     CONFIG_FILE = os.path.abspath(workflow.configfiles[0])
 except (AttributeError, IndexError, TypeError):
     CONFIG_FILE = os.path.join(BASE_DIR, "config.yaml")
-SAMPLES_FILE = os.path.join(BASE_DIR, config.get("samples_file", "samples.yaml"))
+SAMPLES_FILE = os.path.join(BASE_DIR, config["samples_file"])
 
 
 def _abspath(path):
@@ -96,11 +96,13 @@ def _load_samples():
                 raw[key] = _abspath(config[key])
         return [_normalise_sample(raw)]
 
-    samples_file = _abspath(config.get("samples_file", "samples.yaml"))
+    samples_file = _abspath(config["samples_file"])
     if not os.path.exists(samples_file):
         raise FileNotFoundError(f"samples file not found: {samples_file}")
     data = _read_yaml(samples_file)
-    entries = data.get("samples", []) if isinstance(data, dict) else data
+    if "samples" not in data:
+        raise ValueError(f"{samples_file}: 缺少 samples 列表")
+    entries = data["samples"]
     samples = [_normalise_sample(item) for item in (entries or [])]
     samples = [s for s in samples if s.get("enabled", True)]
 
@@ -155,15 +157,17 @@ def sdir(wildcards, *parts):
 
 
 def module_enabled(name):
-    return bool(config.get("modules", {}).get(name, {}).get("enabled", False))
+    """模块开关；config.yaml 中必须存在该模块。"""
+    return bool(config["modules"][name]["enabled"])
 
 
 def module_opt(name, key, default=None):
-    return config.get("modules", {}).get(name, {}).get(key, default)
+    return config["modules"][name].get(key, default)
 
 
 def resource(name, key):
-    return config.get("resources", {}).get(name, {}).get(key)
+    """资源项；config.yaml 的 resources 必须包含该名称。"""
+    return config["resources"][name][key]
 
 
 # ---------------------------------------------------------------------------
@@ -177,7 +181,7 @@ def resource(name, key):
 # When a legacy result is adopted, the corresponding run_* rule is not added to
 # the DAG at all, exactly like `qc_completed` skips expensive QC rules.
 
-_REUSE = config.get("reuse", {}) or {}
+_REUSE = config["reuse"]
 _REUSE_EXCLUDE = {str(x) for x in (_REUSE.get("exclude") or [])}
 
 

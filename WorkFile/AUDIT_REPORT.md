@@ -1,5 +1,10 @@
 # CottonOGD 现状审计报告
 
+> **说明（2026-12-01）**：本文是旧流程（`Script/` 与旧 Snakefile）的审计记录，
+> 用于解释新流程为何这样组织，属历史材料。当前流程的结构、输入契约、rule→script
+> 映射与运行方式以 [`../docs/workflow/README.md`](../docs/workflow/README.md)
+> 为唯一最新来源；其中部分旧脚本路径/行为可能与现状不同，以根文档为准。
+
 审计范围：`Script/`、`Script/CottonOGD/`、`Script/snakemake/`、`backend/scripts/`、
 `backend/CottonOGD/models.py`、MySQL、Redis、`backend/data/`、`backend/static/jbrowse/`。
 本报告只记录现状与本次改造依据，不包含任何删除/写入操作。

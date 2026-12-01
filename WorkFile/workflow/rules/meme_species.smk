@@ -1,9 +1,13 @@
-"""Run MEME independently for each genome from pre-split iTAK FASTA files."""
+"""对每个基因组独立运行 MEME（输入为 iTAK 切分好的 TF/TR/激酶 FASTA）。
 
-_MEME_CFG = config.get("meme", {}) or {}
-_MEME_ITAK = _MEME_CFG.get("itak", {}) or {}
+meme_species: 输入 itak/{tf,tr,kinase}_sequence.fasta + tf_classification.txt；
+              输出 meme/meme.done（分组清单与每组 metrics 在 meme/ 下）。
+"""
 
-if _MEME_CFG.get("enabled", False) and _MEME_ITAK.get("enabled", True):
+_MEME_CFG = config["meme"] or {}
+_MEME_ITAK = _MEME_CFG["itak"] or {}
+
+if _MEME_CFG["enabled"] and _MEME_ITAK["enabled"]:
     rule meme_species:
         input:
             itak=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "tf_sequence.fasta"),
@@ -17,17 +21,17 @@ if _MEME_CFG.get("enabled", False) and _MEME_ITAK.get("enabled", True):
             prepare=os.path.join(BASE_DIR, "workflow", "scripts", "meme", "prepare_meme_groups.py"),
             run_meme=os.path.join(BASE_DIR, "workflow", "scripts", "meme", "run_meme.py"),
             base_dir=BASE_DIR,
-            samples=os.path.join(BASE_DIR, config.get("samples_file", "samples.yaml")),
+            samples=os.path.join(BASE_DIR, config["samples_file"]),
             output=RESULTS_DIR,
             python=PYTHON,
-            meme=_MEME_CFG.get("meme_bin", "meme"),
-            mast=_MEME_CFG.get("mast_bin", "mast"),
-            data_dir=_MEME_CFG.get("meme_data_dir", ""),
-            min_seq=_MEME_ITAK.get("min_sequences", 3),
-            group_min=_MEME_ITAK.get("min_sequences", 3),
-            timeout=_MEME_CFG.get("timeout", 15000),
-            categories=",".join(_MEME_ITAK.get("categories", ["TF", "TR", "kinase"])),
-        threads: _MEME_ITAK.get("threads", 4)
+            meme=_MEME_CFG["meme_bin"],
+            mast=_MEME_CFG["mast_bin"],
+            data_dir=_MEME_CFG["meme_data_dir"],
+            min_seq=_MEME_ITAK["min_sequences"],
+            group_min=_MEME_ITAK["min_sequences"],
+            timeout=_MEME_CFG["timeout"],
+            categories=",".join(_MEME_ITAK["categories"]),
+        threads: _MEME_ITAK["threads"]
         resources:
             mem_mb=resource("meme", "mem_mb") or 8000
         shell:

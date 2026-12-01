@@ -1,7 +1,12 @@
-"""Transposable element annotation with EDTA (disabled by default)."""
+"""TE 注释（EDTA），默认关闭。
+
+run_edta: 输入 genome + cds + validated 标记；输出 te/{species}.EDTA.TEanno.gff3/.sum。
+parse_te: 输入上述 TE 文件 + metadata；输出 qc/te.json。
+"""
 
 if module_enabled("te"):
     rule run_edta:
+        """EDTA 注释 TE。"""
         input:
             genome=lambda w: spath(w, "genome"),
             cds=lambda w: os.path.join(RESULTS_DIR, w.species, "sequences", "cds.fa"),
@@ -14,7 +19,7 @@ if module_enabled("te"):
             prefix="{species}",
             species_name=module_opt("te", "species", "others"),
             sensitive=module_opt("te", "sensitive", 1),
-            edta=TOOLS.get("edta", "EDTA.pl"),
+            edta=TOOLS["edta"],
             script=os.path.join(BASE_DIR, "workflow", "scripts", "te", "run_edta.sh"),
         threads: module_opt("te", "threads", 32)
         resources:
@@ -28,6 +33,7 @@ if module_enabled("te"):
             """
 
     rule parse_te:
+        """解析 EDTA 结果，统计 TE 占比写入 qc/te.json。"""
         input:
             gff=os.path.join(RESULTS_DIR, "{species}", "te", "{species}.EDTA.TEanno.gff3"),
             sum=os.path.join(RESULTS_DIR, "{species}", "te", "{species}.EDTA.TEanno.sum"),

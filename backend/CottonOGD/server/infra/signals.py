@@ -27,7 +27,8 @@ def _doc_from_obj(obj: GeneMaster) -> dict:
     return {
         'id': str(obj.id),
         'geneid': obj.geneid,
-        'genome_id': obj.genome_id,
+        # Meilisearch 的 genome_id 对外仍是物种名（前端 filter 用名称）
+        'genome_id': obj.genome.name,
         'alias': obj.alias,
         'created_at': created_at_iso,
     }

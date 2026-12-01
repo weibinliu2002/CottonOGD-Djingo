@@ -1,6 +1,11 @@
-"""GFF preparation and sequence extraction (mirrors legacy extract_* rules)."""
+"""GFF 预处理与序列提取。"""
 
 rule prepare_gff:
+    """规范化 GFF3：解析 seqid 别名、交换非法坐标、补 gene 行、排序并 bgzip/tabix。
+
+    输入: validated/validation.done、原始 genome FASTA、原始 GFF3。
+    输出: sequences/genes.fixed.gff(.gz/.tbi)，后续所有工具统一使用该文件。
+    """
     input:
         done=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
         genome=lambda w: spath(w, "genome"),
@@ -12,9 +17,9 @@ rule prepare_gff:
     params:
         python=PYTHON,
         script=os.path.join(BASE_DIR, "workflow", "scripts", "sequences", "prepare_gff.py"),
-        gffread=TOOLS.get("gffread", "gffread"),
-        bgzip=TOOLS.get("bgzip", "bgzip"),
-        tabix=TOOLS.get("tabix", "tabix"),
+        gffread=TOOLS["gffread"],
+        bgzip=TOOLS["bgzip"],
+        tabix=TOOLS["tabix"],
     threads: 1
     resources:
         mem_mb=resource("qc", "mem_mb") or 8000
@@ -33,6 +38,11 @@ rule prepare_gff:
 
 
 rule extract_sequences:
+    """从 genome + 规范化 GFF 提取 7 类序列。
+
+    输入: validated/validation.done、genome FASTA、genes.fixed.gff。
+    输出: sequences/{mrna,cdna,cds,pro,gene_genome,span20000}.fa。
+    """
     input:
         done=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
         genome=lambda w: spath(w, "genome"),
@@ -49,9 +59,9 @@ rule extract_sequences:
         script=os.path.join(BASE_DIR, "workflow", "scripts", "sequences", "extract_sequences.py"),
         outdir=os.path.join(RESULTS_DIR, "{species}", "sequences"),
         prefix="{species}",
-        gffread=TOOLS.get("gffread", "gffread"),
-        samtools=TOOLS.get("samtools", "samtools"),
-        flank=config.get("sequences", {}).get("flank_length", 20000),
+        gffread=TOOLS["gffread"],
+        samtools=TOOLS["samtools"],
+        flank=config["sequences"]["flank_length"],
         protein=lambda w: spath(w, "protein") or "",
         transcripts=lambda w: spath(w, "transcripts") or "",
         cds=lambda w: spath(w, "cds") or "",
@@ -77,6 +87,11 @@ rule extract_sequences:
 
 
 rule split_flanks:
+    """把 gffread --w-add 产物拆成上游/下游 flank。
+
+    输入: sequences/span20000.fa。
+    输出: sequences/upstream20000.fa、downstream20000.fa。
+    """
     input:
         span=os.path.join(RESULTS_DIR, "{species}", "sequences", "span20000.fa"),
     output:
@@ -85,7 +100,7 @@ rule split_flanks:
     params:
         python=PYTHON,
         script=os.path.join(BASE_DIR, "workflow", "scripts", "sequences", "split_flanks.py"),
-        flank=config.get("sequences", {}).get("flank_length", 20000),
+        flank=config["sequences"]["flank_length"],
     threads: 1
     resources:
         mem_mb=resource("qc", "mem_mb") or 8000

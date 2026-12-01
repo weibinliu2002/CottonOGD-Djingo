@@ -1,27 +1,18 @@
 #!/usr/bin/env python3
-"""Build per-group protein FASTA files for MEME.
+"""为 MEME 准备每个分组的蛋白 FASTA。
 
-Two group families are produced, each group completely independent:
+支持两类分组：
 
-* iTAK: per-genome groups for each TF/TR/Kinase family and subfamily.
-  Classification rows come from the workflow's
-  ``annotation/itak/tf_classification.txt`` when present, otherwise from the
-  legacy iTAK result directory (``<species>.pro/tf_classification.txt``).
-* OrthoFinder: one group per orthogroup, reusing
-  ``Orthogroup_Sequences/OG*.fa`` unchanged.
+* iTAK：按物种内每个 TF/TR/激酶家族与亚家族分组。分类表来自流程产物
+  ``annotation/itak/{tf,shiu}_classification.txt``；显式传入 legacy 目录时
+  可读取旧 iTAK 结果（``<species>.pro/tf_classification.txt``）。
+* OrthoFinder：每个 orthogroup 一组，直接软链 ``Orthogroup_Sequences/OG*.fa``。
 
-The script is idempotent: every run rebuilds the group tree under ``--out``
-(only files created by this script are touched, never outside that directory).
+输出（仅重建本脚本拥有的子目录）：
 
-Output::
-
-    <out>/groups.tsv          manifest consumed by the MEME rule
-    <out>/groups.meta.json    counts / skipped groups
-    <out>/groups.done         sentinel
-
-Group FASTA headers keep the original protein ID.  iTAK headers are prefixed
-with the genome id (``>{species}|{gene_id}``) because families are pooled
-across genomes; OrthoFinder headers are already species-prefixed.
+    <out>/groups.tsv          MEME rule 读取的分组清单
+    <out>/groups.meta.json    分组/跳过统计
+    <out>/groups.done         完成标记
 """
 from __future__ import annotations
 
@@ -33,10 +24,7 @@ import re
 import shutil
 import sys
 
-try:
-    import yaml
-except ImportError:  # pragma: no cover - workflow venv always has PyYAML
-    yaml = None
+import yaml
 
 HEADER = [
     "group_id", "kind", "group_type", "category", "family", "subfamily",
@@ -74,13 +62,15 @@ def resolve_path(base_dir: str, path: str) -> str:
 
 
 def load_samples(samples_file: str, base_dir: str) -> list[dict]:
+    """读取 samples.yaml，返回启用样本（id 必需，路径转绝对路径）。"""
     with open(samples_file, "r", encoding="utf-8") as fh:
-        data = yaml.safe_load(fh) or {}
-    entries = data.get("samples", []) if isinstance(data, dict) else data
+        data = yaml.safe_load(fh)
+    if not isinstance(data, dict) or "samples" not in data:
+        raise ValueError(f"{samples_file}: 缺少 samples 列表")
     out = []
-    for item in entries or []:
-        if not item or not item.get("id"):
-            continue
+    for item in data["samples"]:
+        if not item.get("id"):
+            raise ValueError(f"{samples_file}: 存在缺少 id 的样本")
         if not item.get("enabled", True):
             continue
         sample = dict(item)
@@ -95,64 +85,55 @@ def load_samples(samples_file: str, base_dir: str) -> list[dict]:
 # ---------------------------------------------------------------------------
 # iTAK classification
 # ---------------------------------------------------------------------------
-def _classification_candidates(species: str, results_genome: str,
-                               legacy_dir: str, legacy_dirname: str):
-    yield os.path.join(results_genome, species, "annotation", "itak",
-                       "tf_classification.txt")
+def find_classification(species: str, results_genome: str, filename: str,
+                        legacy_dir: str, legacy_dirname: str) -> str:
+    """返回非空分类表路径；优先流程产物，其次（若给了 legacy 目录）旧结果。"""
+    paths = [os.path.join(results_genome, species, "annotation", "itak", filename)]
     if legacy_dir:
-        dirname = legacy_dirname.format(species=species)
-        yield os.path.join(legacy_dir, dirname, "tf_classification.txt")
-
-
-def find_classification(species: str, results_genome: str, legacy_dir: str,
-                        legacy_dirname: str) -> str:
-    for path in _classification_candidates(species, results_genome,
-                                           legacy_dir, legacy_dirname):
+        paths.append(os.path.join(legacy_dir, legacy_dirname.format(species=species),
+                                  filename))
+    for path in paths:
         if os.path.exists(path) and os.path.getsize(path) > 0:
             return path
     return ""
 
 
-def find_kinase_classification(species: str, results_genome: str,
-                                legacy_dir: str, legacy_dirname: str) -> str:
-    paths = [os.path.join(results_genome, species, "annotation", "itak",
-                          "shiu_classification.txt")]
-    if legacy_dir:
-        paths.append(os.path.join(legacy_dir, legacy_dirname.format(species=species),
-                                  "shiu_classification.txt"))
-    return next((p for p in paths if os.path.exists(p) and os.path.getsize(p) > 0), "")
-
-
 def read_classification(path: str):
-    """Yield (gene_id, family, category, subfamily).
+    """读取 iTAK tf_classification.txt，产出 (gene_id, family, category, subfamily)。
 
-    Legacy iTAK ``tf_classification.txt`` columns:
-        gene_id, family/class, TF|TR, subclass
-    The subclass often reads ``family->subfamily``; only the right-hand side
-    is used as the subfamily name.
+    真实格式固定 4 列：gene_id、family/class、TF|TR、subclass；
+    subclass 形如 ``family->subfamily``，只取右侧作为亚家族名。
+    非空行不足 4 列视为格式错误，直接报错。
     """
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        for line in fh:
+    with open(path, "r", encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
             row = line.rstrip("\n").split("\t")
-            if len(row) < 2 or not row[0].strip():
-                continue
-            gene_id = row[0].strip()
-            family = row[1].strip() if len(row) > 1 else ""
-            category = row[2].strip() if len(row) > 2 else "TF"
-            raw_sub = row[3].strip() if len(row) > 3 else family
+            if len(row) != 4:
+                raise ValueError(
+                    f"{path}:{lineno}: 期望 4 列，实际 {len(row)} 列")
+            gene_id, family, category, raw_sub = (x.strip() for x in row)
+            if not gene_id or not family or not category:
+                raise ValueError(f"{path}:{lineno}: gene_id/family/category 为空")
             subfamily = raw_sub.split("->")[-1].strip() or family
-            if not family:
-                continue
-            yield gene_id, family, category or "TF", subfamily
+            yield gene_id, family, category, subfamily
 
 
 def read_kinase_classification(path: str):
-    """Yield kinase rows from iTAK shiu_classification.txt."""
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        for line in fh:
+    """读取 iTAK shiu_classification.txt，产出激酶行（固定 2 列）。"""
+    with open(path, "r", encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
             row = line.rstrip("\n").split("\t")
-            if len(row) >= 2 and row[0].strip() and row[1].strip():
-                yield row[0].strip(), row[1].strip(), "kinase", row[1].strip()
+            if len(row) != 2:
+                raise ValueError(
+                    f"{path}:{lineno}: 期望 2 列，实际 {len(row)} 列")
+            gene_id, kinase = (x.strip() for x in row)
+            if not gene_id or not kinase:
+                raise ValueError(f"{path}:{lineno}: gene_id/kinase 为空")
+            yield gene_id, kinase, "kinase", kinase
 
 
 def id_candidates(gene_id: str):
@@ -180,37 +161,23 @@ def id_candidates(gene_id: str):
         yield from emit(version2)
 
 
-def protein_fasta(species: str, sample: dict, results_genome: str,
+def protein_fasta(species: str, results_genome: str,
                   legacy_dir: str, legacy_dirname: str) -> str:
-    """Return the smallest FASTA that already contains iTAK sequences.
+    """返回 iTAK 已筛选出的 TF 蛋白 FASTA。
 
-    iTAK writes ``tf_sequence.fasta`` after selecting the proteins it
-    classified. Reading that file avoids scanning the complete
-    ``sequences/pro.fa`` for every species. The old ``tf.fa`` name is accepted
-    as a compatibility fallback for legacy results.
+    流程的 run_itak 一定会产出 ``annotation/itak/tf_sequence.fasta``；
+    显式传入 legacy 目录时兼容旧结果的 ``tf.fa``。不做其它来源的猜测。
     """
-    current_itak = os.path.join(
-        results_genome, species, "annotation", "itak", "tf_sequence.fasta"
-    )
-    if os.path.exists(current_itak) and os.path.getsize(current_itak) > 0:
-        return current_itak
+    current = os.path.join(results_genome, species, "annotation", "itak",
+                           "tf_sequence.fasta")
+    if os.path.exists(current) and os.path.getsize(current) > 0:
+        return current
     if legacy_dir:
         legacy_root = os.path.join(legacy_dir, legacy_dirname.format(species=species))
         for name in ("tf_sequence.fasta", "tf.fa"):
-            tf_path = os.path.join(legacy_root, name)
-            if os.path.exists(tf_path) and os.path.getsize(tf_path) > 0:
-                return tf_path
-
-    path = os.path.join(results_genome, species, "sequences", "pro.fa")
-    if os.path.exists(path) and os.path.getsize(path) > 0:
-        return path
-    path = os.path.join(results_genome, species, "longest", "pro_longest.fasta")
-    if os.path.exists(path) and os.path.getsize(path) > 0:
-        return path
-    for key in ("protein", "transcripts", "cds"):
-        candidate = sample.get(key)
-        if candidate and os.path.exists(candidate) and os.path.getsize(candidate) > 0:
-            return candidate
+            path = os.path.join(legacy_root, name)
+            if os.path.exists(path) and os.path.getsize(path) > 0:
+                return path
     return ""
 
 
@@ -281,18 +248,19 @@ def prepare_itak(args, samples) -> tuple[list[dict], dict]:
 
     for sample in samples:
         species = sample["id"]
-        class_path = find_classification(species, results_genome,
-                                         args.itak_legacy_dir,
-                                         args.itak_legacy_dirname)
+        class_path = find_classification(
+            species, results_genome, "tf_classification.txt",
+            args.itak_legacy_dir, args.itak_legacy_dirname)
         if not class_path:
             skipped["no_classification"].append(species)
             continue
         prot_path = protein_fasta(
-            species, sample, results_genome,
+            species, results_genome,
             args.itak_legacy_dir, args.itak_legacy_dirname,
         )
-        kinase_path = find_kinase_classification(
-            species, results_genome, args.itak_legacy_dir, args.itak_legacy_dirname)
+        kinase_path = find_classification(
+            species, results_genome, "shiu_classification.txt",
+            args.itak_legacy_dir, args.itak_legacy_dirname)
         if not prot_path:
             skipped["no_protein"].append(species)
             continue
@@ -379,24 +347,15 @@ def prepare_itak(args, samples) -> tuple[list[dict], dict]:
 # OrthoFinder
 # ---------------------------------------------------------------------------
 def locate_orthofinder_dir(path: str) -> str:
-    """Accept Results_* dir or a parent; return Orthogroup_Sequences dir."""
+    """返回 Orthogroup_Sequences 目录。
+
+    只接受该目录本身，或 OrthoFinder 的 Results_* 父目录；不做递归搜索猜测。
+    """
     path = os.path.abspath(path)
     if os.path.basename(path) == "Orthogroup_Sequences" and os.path.isdir(path):
         return path
     direct = os.path.join(path, "Orthogroup_Sequences")
-    if os.path.isdir(direct):
-        return direct
-    candidates = []
-    for root, dirs, _ in os.walk(path):
-        if root.count(os.sep) - path.count(os.sep) > 3:
-            dirs[:] = []
-            continue
-        if "Orthogroup_Sequences" in dirs:
-            candidates.append(os.path.join(root, "Orthogroup_Sequences"))
-    if not candidates:
-        return ""
-    # Prefer the newest result directory.
-    return max(candidates, key=os.path.getmtime)
+    return direct if os.path.isdir(direct) else ""
 
 
 def count_fasta(path: str) -> tuple[int, int, int]:
@@ -503,7 +462,7 @@ def _finalise_groups(out: str, staging: str, group_meta: dict,
             "category": meta["category"],
             "family": meta["family"],
             "subfamily": meta["subfamily"],
-            "species": meta.get("species", ""),
+            "species": meta["species"],
             "species_count": len(meta["species_set"]),
             "sequence_count": meta["count"],
             "fasta": os.path.relpath(dst, out),
@@ -573,8 +532,6 @@ def main() -> int:
         log(f"[meme] groups already prepared: {done}")
         return 0
 
-    if yaml is None:
-        raise RuntimeError("PyYAML is required to read samples.yaml")
     samples_path = resolve_path(args.base_dir, args.samples)
     samples = load_samples(samples_path, args.base_dir)
     if args.species:

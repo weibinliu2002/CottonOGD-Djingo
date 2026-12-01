@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Upload one or more species into CottonOGD MySQL (DML only).
+"""把一个或多个物种写入 CottonOGD MySQL（仅 DML）。
 
-Design notes
-------------
-* Schema is owned by Django (`backend/CottonOGD/models.py`). This script never
-  executes DDL; if a column/table added by a planned migration is absent it
-  reports `migration not applied` and skips that write.
-* `--dry-run` is the default. Nothing is written and no cache is touched.
-* Each species is uploaded in one transaction under a file lock plus a MySQL
-  `GET_LOCK`, so two concurrent uploads for the same species cannot interleave.
-* Conflict policies: `skip` (default), `overwrite`, `version`.
-* Gene/GO/KEGG links always use `genemaster.id`, never a transcript id.
+约定：
+
+* 表结构由 Django（``backend/CottonOGD/models.py``）管理；本脚本不执行 DDL。
+  目标表/列不存在时记录 ``migration not applied`` 并跳过该写入。
+* 默认 ``--dry-run``：不写库、不动缓存。
+* 每个物种在文件锁 + MySQL ``GET_LOCK`` 下用单事务写入，避免并发交错。
+* 冲突策略：``skip``（默认）/``overwrite``/``version``。
+* 基因/GO/KEGG 关联统一使用 ``genemaster.id``，不使用转录本 ID。
 """
 import argparse
 import fcntl
@@ -56,17 +54,9 @@ def log(msg, verbose_only=False, verbose=False):
 
 
 def read_yaml(path):
-    if not path or not os.path.exists(path):
-        return {}
+    """读取必需 YAML；文件缺失直接报错。"""
     with open(path, "r", encoding="utf-8") as fh:
         return yaml.safe_load(fh) or {}
-
-
-def read_json(path):
-    if not path or not os.path.exists(path):
-        return {}
-    with open(path, "r", encoding="utf-8") as fh:
-        return json.load(fh)
 
 
 def read_env(path):
@@ -92,9 +82,10 @@ def env_value(env, *names, default=None):
 
 
 def open_text(path):
+    """打开文本文件（支持 gzip）；缺失直接报错。"""
     import gzip
     if not path or not os.path.exists(path):
-        return None
+        raise FileNotFoundError(f"文件不存在: {path}")
     with open(path, "rb") as fh:
         magic = fh.read(2)
     if magic == b"\x1f\x8b":
@@ -103,9 +94,8 @@ def open_text(path):
 
 
 def fasta_records(path):
+    """流式读取 FASTA；空 header 报错，避免生成无名序列。"""
     fh = open_text(path)
-    if fh is None:
-        return
     header = None
     chunks = []
     with fh:
@@ -114,7 +104,10 @@ def fasta_records(path):
             if line.startswith(">"):
                 if header is not None:
                     yield header, "".join(chunks)
-                header = line[1:].split()[0] if line[1:].strip() else ""
+                name = line[1:].split()[0] if line[1:].strip() else ""
+                if not name:
+                    raise ValueError(f"{path}: FASTA header 为空")
+                header = name
                 chunks = []
             elif header is not None:
                 chunks.append(line.strip())
@@ -123,19 +116,13 @@ def fasta_records(path):
 
 
 def parse_attrs(attrs):
+    """解析 GFF3 第 9 列 ``key=value;...``（入库只用规范化后的 GFF3）。"""
     out = {}
-    if "=" in attrs:
-        for item in attrs.split(";"):
-            if "=" in item:
-                key, value = item.split("=", 1)
-                out[key.strip()] = value.strip()
-    else:  # GTF fallback
-        for item in attrs.split(";"):
-            item = item.strip()
-            if not item or " " not in item:
-                continue
-            key, value = item.split(" ", 1)
-            out[key] = value.strip().strip('"')
+    for item in attrs.split(";"):
+        if "=" not in item:
+            continue
+        key, value = item.split("=", 1)
+        out[key.strip()] = value.strip()
     return out
 
 
@@ -267,10 +254,10 @@ class Uploader:
 
     def close(self):
         if self.conn:
-            try:
-                self.conn.close()
-            except Exception:
-                pass
+            self.conn.close()
+
+    # 表/列探测：SHOW COLUMNS 失败说明迁移未执行，按“表不存在”处理。
+    # 这是本脚本跳过写入的依据，不是吞错。
 
     def columns(self, table):
         if table not in self.table_columns:

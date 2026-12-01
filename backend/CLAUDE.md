@@ -43,8 +43,8 @@ backend/
 │   ├── config/
 │   │   └── meilisearch_config.py  # Meilisearch 客户端工厂 + 索引注册
 │   └── management/commands/   # 管理命令
-├── docs/api/                  # v1 契约：README/endpoints/migration-map/auth/files/errors/openapi.yaml
-├── docs/nginx.md              # nginx 部署说明（snippet 在 scripts/）
+├── docs/                      # 仅保留迁移指针，正式文档见仓库根 docs/backend/
+│   └── api/README.md          # 指向 docs/backend/api/（v1 唯一契约来源）
 │       ├── rebuild_index.py           # 重建 genemaster 索引
 │       ├── rebuild_family_index.py    # 重建 family 索引
 │       ├── sync_genes.py             # 增量同步 Meilisearch
@@ -72,7 +72,7 @@ backend/
 
 ## 功能模块速查
 
-所有业务接口统一前缀 `/CottonOGD_api/api/v1/`，契约见 `docs/api/`。
+所有业务接口统一前缀 `/CottonOGD_api/api/v1/`，契约见仓库根 `docs/backend/api/`。
 
 | 模块 | API | 入口 |
 |------|-----|------|

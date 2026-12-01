@@ -1,31 +1,24 @@
 #!/usr/bin/env python3
-"""Build the multi-species manifest from the existing MySQL ``species`` table.
+"""从 MySQL ``species`` 表生成多物种输入清单。
 
-For every species already registered in CottonOGD this script creates a small
-input directory::
+对每个已登记物种创建：
 
     data/species/{species}/
-        genome.fasta      -> symlink to the existing plain FASTA
-        genes.gff3        -> symlink to the existing GFF/GTF
-        metadata.yaml     -> generated metadata + existing QC values
+        genome.fasta      -> 指向真实基因组 FASTA 的相对软链
+        genes.gff3        -> 指向真实 GFF/GTF 的相对软链
+        metadata.yaml     -> 生成的元数据 + 已有 QC 值
 
-It then writes ``samples.yaml`` and ``data/species_manifest.tsv``.
+随后写出 ``samples.yaml``、``data/species_manifest.tsv`` 与
+``data/legacy_qc_report.tsv``。
 
-Design notes
-------------
-* Only symlinks and metadata are created; existing genome/GFF files are never
-  copied, moved, or deleted.
-* ``qc_completed`` is filled per metric from the legacy ``species`` columns
-  (``Genome_size``, ``LAI_value``, ``Busco``) and from the old
-  ``Script/CottonOGD/{busco,LAI}`` summary files.  The workflow uses it to skip
-  those heavy QC rules, while longest-protein/transcript extraction always
-  runs because it is not listed there.
-* MySQL values win when both sources exist; differences are written to
-  ``data/legacy_qc_report.tsv`` for review.  Values missing from MySQL are
-  filled from the legacy summary and marked with their source.
-* The script is idempotent: metadata is rewritten, and only symlinks previously
-  created by this script are replaced.  A regular file at the link path is an
-  error rather than silently overwritten.
+约定：
+
+* 只创建软链和 metadata，绝不复制/移动/删除原有 genome、GFF。
+* ``qc_completed`` 按指标来自 MySQL 列（``Genome_size``/``LAI_value``/``Busco``）
+  或旧 ``Script/CottonOGD/{busco,LAI}`` 汇总；流程据此跳过重算。
+* 两边都有时以 MySQL 为准，差异写入 QC 报告；MySQL 缺失时才用旧汇总填补，
+  并记录来源。
+* 幂等：只替换本脚本创建的软链；目标是普通文件时报错，不覆盖。
 """
 import argparse
 import csv
@@ -92,10 +85,8 @@ def connect(env):
 
 
 def _valid_file(path):
-    try:
-        return os.path.exists(path) and os.path.getsize(path) > 0
-    except OSError:
-        return False
+    """存在且非空。"""
+    return os.path.isfile(path) and os.path.getsize(path) > 0
 
 
 def _is_plain_fasta(path):
@@ -215,19 +206,26 @@ def normalise_legacy_name(raw):
     return name
 
 
-def legacy_busco_value(row):
-    """Convert legacy BUSCO counts to the Complete/Total fraction used by DB."""
+def _to_float(value):
+    """数值列转 float；空值或非数值返回 None。"""
+    if value in (None, ""):
+        return None
     try:
-        complete = float(row.get("C") or 0)
-        total = float(row.get("n") or 0)
-        if total:
-            return f"{complete / total:.4f}"
-    except (TypeError, ValueError):
-        pass
-    try:
-        return f"{float(row.get('pc_C')) / 100:.4f}"
+        return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def legacy_busco_value(row):
+    """把旧 BUSCO 汇总的计数或百分比统一成 Complete/Total 小数。"""
+    complete = _to_float(row.get("C"))
+    total = _to_float(row.get("n"))
+    if complete is not None and total:
+        return f"{complete / total:.4f}"
+    pct = _to_float(row.get("pc_C"))
+    if pct is not None:
+        return f"{pct / 100:.4f}"
+    return None
 
 
 def legacy_value(metric, row):
@@ -238,10 +236,8 @@ def legacy_value(metric, row):
         value = (row.get("LAI_value") or "").strip()
         return value or None
     if metric == "genome_size":
-        try:
-            return int(float(row.get("size")))
-        except (TypeError, ValueError):
-            return None
+        size = _to_float(row.get("size"))
+        return int(size) if size is not None else None
     return None
 
 
@@ -273,20 +269,17 @@ def load_legacy_qc(legacy_dir):
 
 
 def same_value(left, right):
-    """Compare numeric QC values without being fooled by string formatting."""
-    try:
-        return abs(float(left) - float(right)) < 1e-9
-    except (TypeError, ValueError):
-        return str(left).strip() == str(right).strip()
+    """数值比较 QC 值（忽略格式差异）；非数值按字符串比较。"""
+    left_num, right_num = _to_float(left), _to_float(right)
+    if left_num is not None and right_num is not None:
+        return abs(left_num - right_num) < 1e-9
+    return str(left).strip() == str(right).strip()
 
 
 def valid_metric(metric, value):
-    """Reject obviously corrupt legacy/MySQL values before reusing them."""
-    if value in (None, ""):
-        return False
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
+    """过滤明显损坏的 QC 值（空值/非数值/越界）。"""
+    number = _to_float(value)
+    if number is None:
         return False
     if metric == "busco":
         return 0.0 <= number <= 1.0
@@ -297,15 +290,14 @@ def valid_metric(metric, value):
     return True
 
 
-def merge_qc(row, legacy):
-    """Merge MySQL values with legacy summaries, keeping MySQL on conflict.
+def merge_qc(row, legacy, db_values):
+    """合并 MySQL 与旧汇总的 QC 值（冲突保留 MySQL）。
 
-    Returns (existing_qc, qc_completed, qc_sources, conflicts, actions).  A
-    corrupt MySQL value (e.g. Busco=9.62 or LAI=89093) is replaced by a valid
-    legacy value; otherwise MySQL is kept and the difference is reported.
+    返回 (existing_qc, qc_completed, qc_sources, conflicts, actions)。
+    MySQL 值明显非法（如 Busco=9.62、LAI=89093）时用合法旧值替换，否则保留
+    MySQL 并把差异写入 conflicts 供审计。
     """
     species = row["name"]
-    db_values, _ = qc_values(row)
     existing, completed, sources, conflicts, actions = {}, [], {}, [], {}
     for metric in ("genome_size", "lai", "busco"):
         db_value = db_values.get(metric)
@@ -538,8 +530,9 @@ def main():
             errors.append(f"{species}: no GFF/GTF found in {species_data_dir}")
             continue
 
-        existing, completed, sources, conflicts, actions = merge_qc(row, legacy_qc)
         db_values, _ = qc_values(row)
+        existing, completed, sources, conflicts, actions = merge_qc(
+            row, legacy_qc, db_values)
 
         species_out = os.path.join(out_dir, species)
         genome_link = os.path.join(species_out, "genome.fasta")
