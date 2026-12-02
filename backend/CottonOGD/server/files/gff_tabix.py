@@ -4,13 +4,14 @@
 检索，供**基因摘要/详情**（genes/service.py）展示完整 GFF 特征
 （gene/mRNA/CDS/exon 等）使用。
 
-说明：区间检索、基因坐标等其它场景已改查 genemaster / transcriptmaster
-的坐标列（server.genes.locations），本模块只保留基因详情所需的 GFF 行读取。
+说明：基因/转录本坐标已写入 genemaster（迁移 0067），**不再扫描 GFF 建
+基因索引**——gene 行的 seqid/start/end/strand 直接查 MySQL；本模块只
+负责用坐标去 tabix 取该 span 内的完整 GFF 行（含 CDS/exon/attributes，
+这些不在 MySQL 里）。
 
 设计约束（对应任务附件）：
 - 所有路径通过 settings/环境变量集中配置，禁止在服务端写绝对路径；
-- pysam TabixFile 句柄与基因索引做 LRU/进程缓存，避免每次查询重复打开
-  索引（open ~0.45s）或重复扫描全基因组；
+- pysam TabixFile 句柄做 LRU 进程缓存，避免每次查询重复打开索引（open ~0.45s）；
 - 坐标约定：GFF 1-based inclusive，pysam.fetch(seqid, start, end) 是 0-based
   half-open，取前需 start-1；
 - 返回行与 gene_info ORM 列一致，供 genes/service.py 原样消费：
@@ -23,7 +24,6 @@
 """
 from __future__ import annotations
 
-import gzip
 import logging
 import os
 from functools import lru_cache
@@ -42,9 +42,6 @@ _GFF_COLUMNS = ('seqid', 'source', 'type', 'start', 'end', 'score',
 
 # GFF 文件相对 BASE_DIR/data 的相对路径
 _GFF_REL_PATH = 'Genome/gff/{genome}.gff.gz'
-
-# 进程内缓存：genome -> {geneid: (seqid, start, end, strand)}（仅 gene 行）
-_GENE_INDEX_CACHE: dict[str, dict[str, tuple]] = {}
 
 
 def _gff_path(genome: str) -> str:
@@ -76,46 +73,24 @@ def _open_tabix(genome: str):
         return None
 
 
-def _build_gene_index(genome: str) -> dict[str, tuple]:
-    """扫描 gff.gz 一次，建立 geneid -> (seqid, start, end, strand) 索引。
+def _gene_spans(genome: str, geneids: list[str]) -> dict[str, tuple]:
+    """按基因名取 gene 行坐标（genemaster 坐标列，1-based inclusive）。
 
-    结果进程内缓存，同一基因组只扫一次。只收录 type == 'gene' 行；行号
-    与 attributes 中的 ID= 字段匹配（兼容带/不带版本后缀的基因名）。
+    坐标已回填 MySQL，不再扫描 gff.gz 建索引。精确匹配未命中时去掉
+    版本后缀重试（兼容外部带 ``.1`` 的 ID）。
     """
-    if genome in _GENE_INDEX_CACHE:
-        return _GENE_INDEX_CACHE[genome]
-    path = _gff_path(genome)
-    index: dict[str, tuple] = {}
-    try:
-        with gzip.open(path, 'rt', encoding='utf-8', errors='replace') as fh:
-            for line in fh:
-                if line.startswith('#') or not line.strip():
-                    continue
-                fields = line.rstrip('\n').split('\t')
-                if len(fields) < 9 or fields[2] != 'gene':
-                    continue
-                attrs = fields[8]
-                gene_id = None
-                for token in attrs.split(';'):
-                    if token.startswith('ID='):
-                        gene_id = token[3:].strip()
-                        break
-                if not gene_id:
-                    continue
-                try:
-                    start = int(fields[3])
-                    end = int(fields[4])
-                except ValueError:
-                    continue
-                index[gene_id] = (fields[0], start, end, fields[6] or '.')
-                # 兼容带版本后缀的基因名（GFF 内部不带，外部查询常带 .1）
-                if '.' in gene_id:
-                    index[gene_id.rsplit('.', 1)[0]] = (fields[0], start, end,
-                                                        fields[6] or '.')
-    except (OSError, gzip.BadGzipFile) as exc:
-        logger.warning('扫描 gff 基因索引失败: %s -> %s', path, exc)
-    _GENE_INDEX_CACHE[genome] = index
-    return index
+    from CottonOGD.server.genes.locations import fetch_gene_coords
+
+    spans: dict[str, tuple] = {}
+    for gid in geneids:
+        loc = fetch_gene_coords(genome, gid)
+        if loc is None:
+            # 尝试带/不带版本后缀的另一形式
+            alt = gid.rsplit('.', 1)[0] if '.' in gid else gid + '.1'
+            loc = fetch_gene_coords(genome, alt)
+        if loc is not None:
+            spans[gid] = loc
+    return spans
 
 
 def fetch_genes_by_region(genome: str, seqid: str, start: int,
@@ -143,23 +118,19 @@ def fetch_genes_by_region(genome: str, seqid: str, start: int,
 def fetch_genes_by_geneids(genome: str, geneids: list[str]) -> list[dict]:
     """按基因名列表取全部 GFF 行（每个基因的 gene span 及其全部子特征）。
 
-    先从缓存的基因索引取各基因的 seqid/span，再用 tabix 随机区间取
+    先从 genemaster 坐标列取各基因的 seqid/span，再用 tabix 随机区间取
     该 span 内全部行。未命中的基因名静默跳过。
     """
     if not geneids:
         return []
-    index = _build_gene_index(genome)
+    spans = _gene_spans(genome, geneids)
     tbx = _open_tabix(genome)
     if tbx is None:
         return []
     rows: list[dict] = []
     counter = 0
     for gid in geneids:
-        loc = index.get(gid)
-        if loc is None:
-            # 尝试带/不带版本后缀的另一形式
-            alt = gid.rsplit('.', 1)[0] if '.' in gid else gid + '.1'
-            loc = index.get(alt)
+        loc = spans.get(gid)
         if loc is None:
             continue
         seqid, start, end, _strand = loc

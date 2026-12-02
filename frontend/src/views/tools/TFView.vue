@@ -4,7 +4,7 @@
       <!-- 左侧栏：基因组选择 + 转录因子家族选择 -->
       <div class="col-md-3">
         <div class="sidebar">
-          <h3>{{ t('transcription_factors_') }} <el-icon class="info-icon"><QuestionFilled /></el-icon></h3>
+          <h3>{{ t(titleKey) }} <el-icon class="info-icon"><QuestionFilled /></el-icon></h3>
 
           <!-- 基因组选择 -->
           <div class="mt-4">
@@ -126,13 +126,13 @@
             </template>
           </div>
           <!-- 上方：系统发生树 -->
-        <div class="main-content tree-panel">
+        <div class="main-content tree-panel" v-if="showTree">
           <h2>{{ t('phylotree') }}</h2>
           <PhylocanvasViewer
             v-if="selectedGenomeName && selectedFamilyName"
             :key="treeKey"
             :genome="selectedGenomeName"
-            category="TF"
+            :category="familyCategory"
             :family="selectedFamilyName"
             :highlight-genes="highlightGenes"
           />
@@ -175,7 +175,17 @@ export default {
     View,
     TFAnnotationPanel,
   },
-  setup() {
+  props: {
+    // 家族类别：TF=转录因子，TR=转录调控因子，kinase=蛋白激酶（数据表 genefamily.TF_class）
+    familyClass: { type: String, default: 'TF' },
+    // 系统发生树的 category（后端 tf_tree 目录名，目前仅 TF/TR）
+    familyCategory: { type: String, default: 'TF' },
+    // 是否展示系统发生树面板（PK 暂无可用的树数据，置为 false）
+    showTree: { type: Boolean, default: true },
+    // 页面标题文案 key
+    titleKey: { type: String, default: 'transcription_factors_' },
+  },
+  setup(props) {
     const { t } = useI18n()
     const route = useRoute()
     // 基因组选择器（树形单选）
@@ -364,7 +374,7 @@ export default {
       // 更新 familyStore 中的 selectedGenome
       const genome = selectedGenome.value[selectedGenome.value.length - 1]
       familyStore.selectedGenome = genome
-      familyStore.selectedClass = 'TF'
+      familyStore.selectedClass = props.familyClass
       // 强制进化树组件随新基因组重建
       treeKey.value += 1
       // 重新获取家族数据
@@ -474,6 +484,10 @@ export default {
 
     return {
       t,
+      // 由 props 驱动的页面变体（TF / PK）
+      titleKey: props.titleKey,
+      showTree: props.showTree,
+      familyCategory: props.familyCategory,
       treeKey,
       // 基因组树
       genomeTreeRef,

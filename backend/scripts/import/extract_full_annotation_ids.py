@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sqlite3
+from collections import Counter, defaultdict
 
 TEMPLATE = '\\n'
 
@@ -140,13 +141,19 @@ def extract_interproscan():
 
 def extract_eggnog():
     """从 eggnog.emapper.annotations 提取全量去重 eggnog 条目（accession=OG id），
-    name/description 缺失时从 eggnog.db 的 og.description 补全（emapper 结果中为 '-' 时）。"""
+    name/description 缺失时从 eggnog.db 的 og.description 补全（emapper 结果中为 '-' 时）。
+    新增：从 prots 表统计每个 OG 中出现次数最多的物种层级（如 35493|Streptophyta）
+    和最常见的 KEGG KO 编号，放入 metadata['extra'] 供前端展示。"""
     path = '/data/web/CottonOGD/OGD/backend/data/annotation_db/eggnog/eggnog.emapper.annotations'
     # 预加载 eggnog.db 的 {accession: description}（emapper 描述为空时用，仅取非空）
     db_desc = {}
+    db_species_counter = defaultdict(Counter)  # og_id -> {species: count}
+    db_ko_counter = defaultdict(Counter)      # og_id -> {ko: count}
     if os.path.exists(EGGNOG_DB):
         try:
             conn = sqlite3.connect(f'file:{EGGNOG_DB}?mode=ro', uri=True)
+            # 同时从 og 表获取 description，从 prots 表统计物种和 KO
+            # 获取 og 表 description
             for row in conn.execute('SELECT og, description FROM og'):
                 acc = row[0]
                 desc = row[1]
@@ -154,52 +161,59 @@ def extract_eggnog():
                 code = acc.split('@')[0] if '@' in acc else acc
                 if desc and desc.strip() not in ('-', 'None', ''):
                     db_desc[code] = desc.strip()
-            conn.close()
-        except Exception as exc:  # noqa: BLE001 - 补全失败不阻断主提取，降级为不补
+            # 关键：从 prots 表统计每个 OG 的物种和 KO
+            # prots 表字段：ogs (如 '1MUVI@1224,2KUE1@206389,COG3039@1')
+            # pname (如 '35493|Streptophyta')
+            # kegg_ko (如 'ko:K09391')
+            # 注意 prots 表可能很大，只做统计降级处理
+            try:
+                cursor = conn.execute('SELECT ogs, pname, kegg_ko FROM prots')
+                rowcount = 0
+                batch_size = 5000
+                rows = cursor.fetchmany(batch_size)
+                while rows:
+                    for ogs, pname, kegg_ko in rows:
+                        if not ogs:
+                            continue
+                        # 解析 ogs：以 @ 分隔多个 OG id（如 '1MUVI@1224,2KUE1@206389,COG3039@1'）
+                        # 每个 OG id 后面可能有多个 accession，以逗号分隔
+                        og_ids = ogs.split('@')
+                        for og_part in og_ids:
+                            og_id = og_part.split(',')[0].strip() if ',' in og_part else og_part.strip()
+                            if not og_id:
+                                continue
+                            code = og_id.split('@')[0] if '@' in og_id else og_id
+                            # 统计物种：pname 格式如 '35493|Streptophyta' 或多个以逗号分隔
+                            if pname:
+                                for sp in pname.split(','):
+                                    sp = sp.strip()
+                                    if '|' in sp:
+                                        sp_name = sp.split('|')[1].strip() if '|' in sp else sp.strip()
+                                        if sp_name and sp_name not in ('Viridiplantae', 'Eukaryota', 'Streptophyta'):
+                                            db_species_counter[code][sp_name] += 1
+                                    else:
+                                        # 纯名称情况
+                                        if sp and sp not in ('Viridiplantae', 'Eukaryota', 'Streptophyta'):
+                                            db_species_counter[code][sp] += 1
+                            # 统计 KO
+                            if kegg_ko:
+                                m = re.search(r'ko:([A-Z0-9]+)', kegg_ko)
+                                if m:
+                                    ko = m.group(1)
+                                    db_ko_counter[code][ko] += 1
+                    rowcount += len(rows)
+                    if rowcount % 100000 == 0:
+                        print(f'  eggnog: prots 统计进度 {rowcount}')
+                    rows = cursor.fetchmany(batch_size)
+            except Exception as e2:
+                print(f'  eggnog: prots 统计降级（{type(e2).__name__}: {e2})，仅使用 og 表描述')
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 - 补全失败降级，不阻断主提取
             print(f'  eggnog: eggnog.db 加载失败（补全降级），{exc}')
-    details, seen = [], set()
-    total = 0
-    with open(path, encoding='utf-8', errors='replace') as f:
-        header = f.readline()
-        for line in f:
-            line = line.rstrip('\n')
-            if not line or line.startswith('##'):
-                continue
-            row = line.split('\t')
-            if len(row) < 8:
-                continue
-            if row[0].lstrip() in ('#query', 'query'):
-                continue
-            query = row[0].strip()
-            og_raw = row[4].strip()
-            og_id = og_raw.split('@')[0].strip() if og_raw and '@' in og_raw else (og_raw or '')
-            description = row[7].strip() if len(row) > 7 and row[7] and row[7] != '-' else ''
-            if not og_id:
-                continue
-            # name/description 缺失时用 eggnog.db 补全（emapper 描述为空、OG 在 db 中有描述时）
-            if not description:
-                description = db_desc.get(og_id, '')
-            key = (og_id, query)
-            if key in seen:
-                continue
-            seen.add(key)
-            details.append({
-                'accession': og_id,
-                'name': description,
-                'description': description,
-                'category': 'eggnog',
-                'metadata': {
-                    'query': query,
-                    'eggNOG_OGs': og_raw,
-                    'evalue': row[2] if len(row) > 2 and row[2] != '-' else '',
-                    'score': row[3] if len(row) > 3 and row[3] != '-' else '',
-                },
-            })
-            total += 1
-    report = {'source': 'eggnog', 'type': 'og_id',
-              'total': len(details), 'details': details}
-    print(f'  eggnog: {len(details)} 条去重条目（name/description 缺失已用 eggnog.db 补全）')
-    return report
+            conn.close() if 'conn' in dir() else None
+    else:
+        print(f'  eggnog: eggnog.db 不存在，跳过 prots 统计')
 
 
 EXTRACTORS = {

@@ -1,5 +1,5 @@
 """
-第三方 OAuth（ORCID / Google）回调视图。
+第三方 OAuth（ORCID / Google / GitHub）回调视图。
 
 流程：
 1. 复刻 allauth ``OAuth2CallbackView`` 的核心逻辑：解析 state、用 code 换取 access token、完成第三方登录（拿到用户与 social account）；
@@ -45,6 +45,10 @@ def _oauth2_adapter_class(provider_id: str):
         from allauth.socialaccount.providers.orcid.views import OrcidOAuth2Adapter
 
         return OrcidOAuth2Adapter
+    if provider_id == "github":
+        from allauth.socialaccount.providers.github.views import GitHubOAuth2Adapter
+
+        return GitHubOAuth2Adapter
     raise PermissionDenied(f"unknown oauth provider: {provider_id}")
 
 
@@ -117,6 +121,11 @@ class _OAuthCallbackView(View):
         return HttpResponseRedirect(build_absolute_uri(request, redirect_url))
 
 
+def github_oauth_callback(request: HttpRequest, *args: Any, **kwargs) -> HttpResponseRedirect:
+    """GitHub OAuth 回调（/accounts/github/login/callback/）。"""
+    return _OAuthCallbackView(provider_id='github').dispatch(request, *args, **kwargs)
+
+
 def _render_oauth_error(request: HttpRequest) -> HttpResponseRedirect:
     """统一错误响应：JSON 格式 + 中文错误信息，前端可据此提示。"""
     from rest_framework.response import Response
@@ -136,3 +145,8 @@ def google_oauth_callback(request: HttpRequest, *args: Any, **kwargs) -> HttpRes
 def orcid_oauth_callback(request: HttpRequest, *args: Any, **kwargs) -> HttpResponseRedirect:
     """ORCID OAuth 回调（/accounts/orcid/login/callback/）。"""
     return _OAuthCallbackView(provider_id='orcid').dispatch(request, *args, **kwargs)
+
+
+def github_oauth_callback(request: HttpRequest, *args: Any, **kwargs) -> HttpResponseRedirect:
+    """GitHub OAuth 回调（/accounts/github/login/callback/）。"""
+    return _OAuthCallbackView(provider_id='github').dispatch(request, *args, **kwargs)

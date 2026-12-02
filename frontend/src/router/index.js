@@ -27,8 +27,6 @@ const GoAnnotationView = () => import('@/views/annotation/GoAnnotationView.vue')
 const GoAnnotationResultView = () => import('@/views/annotation/GoAnnotationResultView.vue')
 const KeggAnnotationView = () => import('@/views/annotation/KeggAnnotationView.vue')
 const KeggAnnotationResultView = () => import('@/views/annotation/KeggAnnotationResultView.vue')
-const EggNogAnnotationView = () => import('@/views/annotation/EggNogAnnotationView.vue')
-const InterproscanAnnotationView = () => import('@/views/annotation/InterproscanAnnotationView.vue')
 
 // Enrichment module
 const GoEnrichmentView = () => import('@/views/enrichment/GoEnrichmentView.vue')
@@ -66,7 +64,9 @@ const GwasView = () => import('@/views/variome/GwasView.vue')
 // Tools module
 const TFView = () => import('@/views/tools/TFView.vue')
 const TRView = () => import('@/views/tools/TRView.vue')
+const PKView = () => import('@/views/tools/PKView.vue')
 const PrimerView = () => import('@/views/tools/PrimerView.vue')
+const MotifView = () => import('@/views/tools/MotifView.vue')
 const ConversionView = () => import('@/views/tools/ConversionView.vue')
 
 const TreeView = () => import('@/views/test/tree.vue')
@@ -212,6 +212,11 @@ const routes = [
     component: TRView
   },
   {
+    path: '/browse/pk',
+    name: 'BrowsePK',
+    component: PKView
+  },
+  {
     path: '/browse/species',
     redirect: '/species/diploid'
   },
@@ -304,25 +309,9 @@ const routes = [
     name: 'KeggAnnotationResults',
     component: KeggAnnotationResultView
   },
-  {
-    path: '/annotation/eggnog',
-    name: 'EggNogAnnotation',
-    component: EggNogAnnotationView
-  },
-  {
-    path: '/annotation/interproscan',
-    name: 'InterproscanAnnotation',
-    component: InterproscanAnnotationView
-  },
-
   // Legacy annotation routes (redirects)
   {
     path: '/tools/go-annotation',
-    redirect: '/annotation/go'
-  },
-  {
-    path: '/tools/go-annotation/results',
-    redirect: '/annotation/go/results'
   },
   {
     path: '/tools/kegg-annotation',
@@ -484,6 +473,11 @@ const routes = [
     path: '/tools/primer-design',
     name: 'PrimerDesign',
     component: PrimerView
+  },
+  {
+    path: '/tools/motif',
+    name: 'MotifAnalysis',
+    component: MotifView
   },
   {
     path: '/tools/conversion',

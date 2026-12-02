@@ -50,6 +50,7 @@ def gene_ids(request):
         tool=data.get('tool'),
         min_match=data.get('min_match'),
         min_map_ratio=data.get('min_map_ratio'),
+        methods=data.get('methods') or data.get('method'),
     ))
 
 

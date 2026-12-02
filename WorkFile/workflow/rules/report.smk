@@ -2,6 +2,7 @@
 
 
 def _report_inputs(wildcards):
+    """按需收集各物种的 QC 报表和已启用产物 sentinel，作为 aggregate_report 的输入。"""
     items = []
     for sample in SAMPLES:
         sid = sample["id"]

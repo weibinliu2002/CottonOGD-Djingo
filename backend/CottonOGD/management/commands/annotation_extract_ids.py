@@ -60,43 +60,6 @@ def _extract_uniprot() -> dict:
     }
 
 
-def _extract_interproscan() -> dict:
-    """从 InterProScan 实际命中结果提取 (database_name, accession) 去重列表。
-
-    从 annotation_detail（旧表，作为已入库命中记录）提取实际使用过的
-    结构域数据库命名空间 accession；源数据库字典描述在构建阶段从
-    interproscan6/data 对应成员库提取。
-    """
-    from CottonOGD.models import AnnotationDetail
-    from django.db import connection
-    details = []
-    seen = set()
-    with connection.cursor() as cursor:
-        cursor.execute(
-            '''SELECT source_id, annotation_id, COUNT(*) FROM annotation_detail
-               GROUP BY source_id, annotation_id'''
-        )
-        rows = cursor.fetchall()
-    source_name_map = _source_name_map()
-    for source_id, annotation_id, count in rows:
-        name = source_name_map.get(source_id, f'source_{source_id}')
-        key = f'{name}:{annotation_id}'
-        if key in seen:
-            continue
-        seen.add(key)
-        details.append({
-            'database_name': name,
-            'accession': annotation_id,
-            'count': count,
-        })
-    return {
-        'source': 'interproscan',
-        'type': 'database:accession',
-        'total': len(details),
-        'details': details,
-    }
-
-
 def _extract_interproscan_full() -> dict:
     """从 InterProScan 实际结果文件提取 interproscan 字典条目（含命名空间 accession 与描述）。
 
@@ -221,33 +184,24 @@ def _extract_eggnog() -> dict:
 
 
 def _extract_unifire() -> dict:
-    """从 UniFIRE 实际命中规则（annotation_detail）提取去重规则 ID。
+    """从 UniFIRE 实际命中规则提取去重规则 ID。
 
-    UniFIRE 命中记录的 annotation_id 形如 UniRule URxxxx / PIRSR PiRSRxxxx；
-    规则描述在构建阶段从 unifire/data/urml 规则 XML 提取。
+    来源已迁移至 gene_annotation_v2（annotation_entry 条目）+ SQLite 字典。
+    现不再从 MySQL 旧表读取；如需重建 UniFIRE 去重 ID，请直接从
+    temp/annotation_index_ids/unifire.json 构建（若存在）。
     """
-    from django.db import connection
-    details = []
-    with connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT annotation_id, COUNT(*) FROM annotation_detail\n"
-            "               WHERE annotation_id LIKE 'UR%' OR annotation_id LIKE 'PIRSR%'\n"
-            "               GROUP BY annotation_id"
-        )
-        rows = cursor.fetchall()
-    for rule_id, count in rows:
-        details.append({'accession': rule_id, 'count': count})
+    path = temp_ids_dir()
+    unifire_file = os.path.join(path, 'unifire.json')
+    if os.path.exists(unifire_file):
+        cached = _read_json(unifire_file)
+        if cached and not cached.get('error'):
+            return cached
     return {
         'source': 'unifire',
         'type': 'rule_id',
-        'total': len(details),
-        'details': details,
+        'total': 0,
+        'details': [],
     }
-
-
-def _source_name_map() -> dict:
-    from CottonOGD.models import AnnotationSource
-    return {s.id: s.name for s in AnnotationSource.objects.all()}
 
 
 EXTRACTORS = {

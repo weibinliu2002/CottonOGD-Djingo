@@ -1,39 +1,39 @@
 """GO 注释与富集（纯数据/分析层，无 HTTP/绘图依赖）。
 
-收敛 views/gene_Go.py。
+- 注释：直接读 MySQL ``gene_go``（不重新解析注释原始文件）。
+- 富集：读取脚本预生成的本地 GMT（``data/annotation_db/enrichment/go``），
+  用 gseapy 做 ORA / GSEA；支持按 BP/MF/CC 分别富集，不指定则三类一起。
 """
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
-from datetime import datetime
 
-from CottonOGD.models import GeneMaster, GoTerm, gene_go
+from CottonOGD.models import GeneMaster, gene_go
 from CottonOGD.server.annotations.common import (
-    overlap_count,
+    parse_background,
     parse_p_value_threshold,
+    parse_rank_scores,
     require_gene_input,
-    run_enrichr,
+    resolve_genome,
+    run_gsea,
+    run_ora,
 )
 from CottonOGD.server.annotations.gmt import (
-    generate_go_gmt,
-    generate_kegg_gmt,
-    get_gmt_for_genome,
-    gmt_to_gene_sets,
-    gmt_to_gene_sets_ranked,
+    NAMESPACE_TO_SHORT,
+    background_genes,
+    genome_available,
+    gmt_version,
+    load_go_gene_sets,
     process_gseapy_results,
 )
+from CottonOGD.server.annotations.ontology import go_meta
 from CottonOGD.server.genes.locations import gene_coords_by_db_ids
 from CottonOGD.server.genes.id_resolver import resolve_input_ids
 
 logger = logging.getLogger(__name__)
 
-# GoTerm.namespace -> 前端短码（前端按 BP/MF/CC 过滤）
-GO_NAMESPACE_TO_SHORT = {
-    'biological_process': 'BP',
-    'molecular_function': 'MF',
-    'cellular_component': 'CC',
-}
+# 兼容旧引用
+GO_NAMESPACE_TO_SHORT = NAMESPACE_TO_SHORT
 
 
 def annotation(gene_input: str, genome_id: str = '') -> dict:
@@ -57,21 +57,20 @@ def annotation(gene_input: str, genome_id: str = '') -> dict:
         geneid_map = dict(GeneMaster.objects.filter(id__in=db_ids)
                           .values_list('id', 'geneid'))
         coords = gene_coords_by_db_ids(db_ids)
+        go_definitions = go_meta()
 
-        # Get GO term info from database
         go_rows = (gene_go.objects
                    .filter(id_id__in=db_ids, go_id__isnull=False)
-                   .values('id_id', 'go_id_id', 'go_id__name',
-                           'go_id__namespace'))
-        logger.info('GO annotation - 查询到 %d 条GO数据', len(go_rows))
+                   .values('id_id', 'go_id'))
+        logger.info('GO annotation - 查询到 %d 条 GO 数据', len(go_rows))
 
-        # Build go_id -> namespace mapping for charting
-        go_namespace_map = {}
         for row in go_rows:
-            go_id = row['go_id_id']
-            namespace = row['go_id__namespace'] or ''
-            go_name = row['go_id__name'] or ''
-            go_type_short = GO_NAMESPACE_TO_SHORT.get(namespace, 'Unknown')
+            go_id = row['go_id']
+            info = go_definitions.get(go_id) or {}
+            namespace = info.get('namespace', '')
+            go_name = info.get('name', '')
+            go_type_short = info.get('go_type', 'Unknown')
+            coord = coords.get(row['id_id'], {})
 
             results.append({
                 'Chr': coord.get('seqid', ''),
@@ -79,43 +78,13 @@ def annotation(gene_input: str, genome_id: str = '') -> dict:
                 'End': coord.get('end', 0),
                 'ID': geneid_map.get(row['id_id'], ''),
                 'GO_ID': go_id,
-                'Description': go_name or '',
+                'Description': go_name,
                 'Gene_Ontology': namespace or 'Unknown',
-                'dddd': namespace or 'Unknown',
+                'go_type': go_type_short,
             })
             if go_type_short in chart_data and go_name:
                 chart_data[go_type_short][go_name] = \
                     chart_data[go_type_short].get(go_name, 0) + 1
-
-        # Also enrich with GMT data for better coverage
-        try:
-            gmt_data = get_gmt_for_genome(genome_id or None)
-            if gmt_data:
-                # Merge GMT data to ensure comprehensive coverage
-                for namespace_short in ['BP', 'MF', 'CC']:
-                    gmt_terms = gmt_data.get(f'go_{namespace_short}', [])
-                    for go_id, go_name, genes_str in gmt_terms:
-                        # Check if this GO term already exists in results
-                        existing = [r for r in results if r.get('GO_ID') == str(go_id)]
-                        if not existing and go_name:
-                            # Add from GMT data
-                            # Find coord info from original query
-                            coord_for_go = coords.get('', {})
-                            results.append({
-                                'Chr': coord_for_go.get('seqid', ''),
-                                'Start': coord_for_go.get('start', 0),
-                                'End': coord_for_go.get('end', 0),
-                                'ID': '',
-                                'GO_ID': go_id,
-                                'Description': go_name,
-                                'Gene_Ontology': namespace_short,
-                                'dddd': namespace_short,
-                            })
-                            if go_name:
-                                chart_data[namespace_short][go_name] = \
-                                    chart_data[namespace_short].get(go_name, 0) + 1
-        except Exception as e:
-            logger.warning('GMT enrichment failed: %s', str(e))
 
         categories = sorted({r['Description'] for r in results
                              if r['Description']})
@@ -126,166 +95,127 @@ def annotation(gene_input: str, genome_id: str = '') -> dict:
         'results': results,
         'gene_list': gene_list,
         'searched_ids': gene_input,
-        # 绘图由前端完成；后端只提供可直接渲染的计数矩阵。
         'chart_data': {'data': data, 'categories': categories},
     }
 
 
-def enrichment(gene_input: str, genome_id: str = '',
-               p_value_threshold=0.05) -> dict:
-    """GO 富集（gseapy），背景集合按 genome_id 圈定。
+def _go_definitions(go_ids) -> dict:
+    """GO 定义：从本体字典（go.sqlite）取（结果术语通常几十~几百个）。"""
+    meta = go_meta()
+    return {g: meta[g]['definition'] for g in go_ids if g in meta}
 
-    支持 ORA 和 GSEA，输出包含 NES/ES 等指标的结果。
+
+def enrichment(gene_input: str, genome_id: str = '',
+               p_value_threshold=0.05, namespaces=None, background=None,
+               method='ora', rank_scores=None) -> dict:
+    """GO 富集（本地 GMT + gseapy），支持 ORA / GSEA。
+
+    Args:
+        namespaces: 'BP'/'MF'/'CC' 或其组合；空表示三类一起。
+        background: 自定义背景基因（逗号分隔/列表）；空则用基因组全部注释基因。
+        method: 'ora' 或 'gsea'。
+        rank_scores: GSEA 排序分值（dict 或 "gene:score,..." 字符串）。
+
+    Returns:
+        {results, input_gene_count, background_gene_count, method, genome,
+         category, gmt_version}
     """
     gene_input, _ = require_gene_input(gene_input)
     genome_id = str(genome_id or '').strip()
     threshold = parse_p_value_threshold(p_value_threshold)
+    method = str(method or 'ora').strip().lower()
+    if method not in ('ora', 'gsea'):
+        method = 'ora'
 
     db_ids = resolve_input_ids(gene_input, genome_id)
-    logger.info('GO富集分析 - 解析到 %d 个 db_id', len(db_ids))
+    genome = resolve_genome(genome_id, db_ids)
+    logger.info('GO富集 - genome=%r db_ids=%d method=%s', genome, len(db_ids),
+                method)
 
-    # Get gene ID mapping
-    geneid_map = dict(GeneMaster.objects.filter(id__in=db_ids)
-                      .values_list('id', 'geneid'))
-
-    # Get input GO annotations from MySQL
-    enrichment_rows = list(gene_go.objects
-                           .filter(id_id__in=db_ids, go_id__isnull=False)
-                           .values_list('id_id', 'go_id_id'))
-    total_background_genes = (gene_go.objects
-                             .filter(id_id__genome__name=genome_id,
-                                     go_id__isnull=False)
-                             .values('id_id').distinct().count())
-    background_rows = list(gene_go.objects
-                           .filter(id_id__genome__name=genome_id,
-                                   go_id__isnull=False)
-                           .values_list('id_id__geneid', 'go_id_id'))
-    logger.info('GO富集分析 - 输入 %d 条 / 背景 %d 条 / 背景基因 %d',
-                len(enrichment_rows), len(background_rows),
-                total_background_genes)
-
-    # Build input gene set and GO term mapping
-    input_genes = set()
-    input_go_terms = defaultdict(set)  # go_id -> set of input genes
-    for gene_db_id, go_id in enrichment_rows:
-        if go_id:
-            go_str = str(go_id).strip()
-            if go_str and go_str != '-':
-                gene_symbol = geneid_map.get(gene_db_id, str(gene_db_id))
-                input_genes.add(gene_symbol)
-                input_go_terms[go_str].add(gene_symbol)
-
-    total_input_genes = len(input_genes)
     base = {
-        'input_gene_count': total_input_genes,
-        'background_gene_count': total_background_genes,
-        'method': 'Python_gseapy',
+        'genome': genome,
+        'method': 'gseapy_gsea' if method == 'gsea' else 'gseapy_ora',
+        'category': ','.join(sorted(_ns_list(namespaces))) or 'ALL',
+        'gmt_version': gmt_version().get('version', ''),
+        'input_gene_count': 0,
+        'background_gene_count': 0,
     }
-    if total_input_genes == 0:
-        logger.warning('GO富集分析 - 没有找到输入基因的富集数据')
-        return {'results': [], **base, 'input_gene_count': 0}
-
-    # Build background gene set from MySQL
-    go_gene_sets = defaultdict(set)  # go_id -> set of background genes
-    background_genes_list = set()
-    for gene_db_id, go_id in background_rows:
-        if go_id:
-            go_str = str(go_id).strip()
-            if go_str and go_str != '-':
-                gene_symbol = geneid_map.get(gene_db_id, str(gene_db_id))
-                if gene_symbol:
-                    go_gene_sets[go_str].add(gene_symbol)
-                    background_genes_list.add(gene_symbol)
-
-    # Also incorporate cached GMT data for comprehensive coverage
-    try:
-        gmt_data = get_gmt_for_genome(genome_id or None)
-        if gmt_data:
-            # Merge GMT GO terms into the background
-            for namespace in ['BP', 'MF', 'CC']:
-                gmt_key = f'go_{namespace}'
-                if gmt_key in gmt_data:
-                    for go_id, go_name, genes_str in gmt_data[gmt_key]:
-                        if go_id and genes_str:
-                            gene_list = [g.strip() for g in genes_str.split(',') if g.strip()]
-                            for gene_symbol in gene_list:
-                                if gene_symbol:
-                                    # Get the GO ID namespace
-                                    go_ns = go_id.split(':')[0] if ':' in go_id else go_id
-                                    go_gene_sets[go_ns].add(gene_symbol)
-    except Exception as e:
-        logger.warning('GMT merge failed in GO enrichment: %s', str(e))
-
-    # Run GSEA via gseapy
-    results_df = run_enrichr(input_genes, dict(go_gene_sets),
-                             list(background_genes_list))
-    if results_df is None:
-        logger.warning('GO富集分析 - 无有效基因集或 gseapy 无结果')
+    if not genome:
+        logger.warning('GO富集 - 无法确定基因组（请输入 genome 参数）')
         return {'results': [], **base}
 
-    # Process results using standardized function
-    from CottonOGD.server.annotations.gmt import process_gseapy_results
-    enrichment_results = process_gseapy_results(results_df, dict(go_gene_sets))
+    gene_sets, meta = load_go_gene_sets(genome, namespaces)
+    base['gmt_ready'] = bool(gene_sets)
+    if not gene_sets:
+        return {'results': [], **base}
 
-    # Add GO term details from database
-    go_terms = {}
-    try:
-        all_go_ids = set()
-        for r in enrichment_results:
-            go_id = r.get('go_id', '') or r.get('pathway_id', '')
-            if go_id and go_id.startswith('GO:'):
-                all_go_ids.add(go_id)
-        if all_go_ids:
-            from CottonOGD.models import GoTerm
-            db_go_terms = GoTerm.objects.filter(id__in=all_go_ids).values(
-                'id', 'name', 'definition', 'namespace')
-            for term in db_go_terms:
-                go_terms[term['id']] = {
-                    'name': term['name'],
-                    'definition': term['definition'] or '',
-                    'namespace': term['namespace'] or '',
-                }
-    except Exception as e:
-        logger.warning('Failed to load GO term details: %s', str(e))
+    # db_ids 可能来自 Meilisearch（字符串），统一转为 int 再映射
+    id_set = {int(i) for i in db_ids if str(i).strip().isdigit()}
+    geneid_map = dict(GeneMaster.objects.filter(id__in=id_set)
+                      .values_list('id', 'geneid'))
+    input_genes = {geneid_map[i] for i in id_set if i in geneid_map}
 
-    # Enrich results with term details
+    custom_bg = parse_background(background)
+    bg_genes = set(custom_bg) if custom_bg else background_genes(gene_sets)
+    bg_genes = bg_genes & background_genes(gene_sets) if custom_bg else bg_genes
+
+    base['input_gene_count'] = len(input_genes)
+    base['background_gene_count'] = len(bg_genes)
+    if not input_genes:
+        logger.warning('GO富集 - 没有解析到输入基因')
+        return {'results': [], **base}
+
+    if method == 'gsea':
+        scores = parse_rank_scores(rank_scores)
+        if not scores:
+            logger.warning('GO富集 - GSEA 需要 rank_scores')
+            return {'results': [], **base}
+        results_df = run_gsea(scores, gene_sets, background=bg_genes)
+    else:
+        results_df = run_ora(input_genes, gene_sets, bg_genes)
+
+    if results_df is None:
+        logger.warning('GO富集 - gseapy 无结果')
+        return {'results': [], **base}
+
+    parsed = process_gseapy_results(results_df, gene_sets)
+    definitions = _go_definitions(
+        [r['term'] for r in parsed if r['term'] in meta])
+
     final_results = []
-    for r in enrichment_results:
-        go_id = r.get('go_id', '') or r.get('pathway_id', '')
-        term_info = go_terms.get(go_id, {})
-
-        enhanced = {
+    for r in parsed:
+        go_id = r['term']
+        info = meta.get(go_id)
+        if not info:
+            continue
+        item = {
             'go_id': go_id,
+            'name': info['name'],
             'description': {
-                'name': term_info.get('name', go_id),
-                'definition': term_info.get('definition', ''),
+                'name': info['name'],
+                'definition': definitions.get(go_id, ''),
             },
-            'gene_ratio': r.get('gene_ratio', '0/0'),
-            'bg_ratio': r.get('bg_ratio', ''),
-            'rich_factor': r.get('rich_factor', 0),
-            'fold_enrichment': r.get('fold_enrichment', 0),
-            'p_value': r.get('p_value', 1),
-            'corrected_p_value': r.get('corrected_p_value', r.get('p_value', 1)),
-            'gene_count': r.get('gene_count', 0),
-            'genes': r.get('genes', []),
+            'go_type': info['go_type'],
+            'gene_ratio': r['gene_ratio'],
+            'p_value': r['p_value'],
+            'corrected_p_value': r['adjusted_p_value'],
+            'adjusted_p_value': r['adjusted_p_value'],
+            'gene_count': r['gene_count'],
+            'genes': r['genes'],
         }
+        for key in ('es', 'nes', 'fdr'):
+            if key in r:
+                item[key] = r[key]
+        final_results.append(item)
 
-        # Add GSEA-specific metrics if available
-        if 'nes' in r:
-            enhanced['nes'] = r['nes']
-        if 'es' in r:
-            enhanced['es'] = r['es']
-        if 'fdr' in r:
-            enhanced['fdr'] = r['fdr']
-
-        # Add GO type
-        namespace = term_info.get('namespace', '')
-        enhanced['go_type'] = GO_NAMESPACE_TO_SHORT.get(namespace, 'Unknown')
-
-        final_results.append(enhanced)
-
-    final_results.sort(key=lambda x: x.get('p_value', 1.0))
-    filtered = [r for r in final_results
-                if r.get('p_value', 1.0) <= threshold]
-    logger.info('gseapy GO富集分析结果: %d 条显著富集项', len(filtered))
+    p_key = 'fdr' if method == 'gsea' else 'p_value'
+    final_results.sort(key=lambda x: x.get(p_key, 1.0))
+    filtered = [r for r in final_results if r.get(p_key, 1.0) <= threshold]
+    logger.info('GO富集 - 显著项 %d / 全部 %d', len(filtered),
+                len(final_results))
     return {'results': filtered, **base}
+
+
+def _ns_list(namespaces) -> set:
+    from CottonOGD.server.annotations.gmt import _parse_namespaces
+    return _parse_namespaces(namespaces)

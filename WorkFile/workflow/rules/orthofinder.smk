@@ -20,6 +20,21 @@ Future incremental strategy (see README):
 """
 
 rule prepare_orthofinder_inputs:
+    """汇总各基因组的最长蛋白序列到 OrthoFinder 聚合输入目录。
+
+    输入: 各 genome 的 longest/pro_longest.fasta；
+    输出: results/orthofinder/input/（跨基因组产物，留在 RESULTS_ROOT）。
+
+    I/O 契约固定后，以后启用本分支无需他处改动：
+      input : 一个最长蛋白 FASTA 目录（每物种一个）
+      output: OrthoFinder 结果目录
+
+    未来增量策略（见 README）：
+      1. 先在核心物种集上跑一次全量分析；
+      2. 其余物种用 `orthofinder --assign ... --core ...` 加入；
+      3. 新物种同理用 `--assign`/`--core`，不做全量 rerun。注意 OrthoFinder 3.x
+         的 `-op` 只准备输入文件，不追加物种，不可用于增量更新。
+    """
     output:
         # OrthoFinder 聚合目录是跨基因组的产物，留在 results/ 根（RESULTS_ROOT）。
         directory(os.path.join(RESULTS_ROOT, "orthofinder", "input")),
@@ -42,6 +57,11 @@ rule prepare_orthofinder_inputs:
 
 
 rule orthofinder:
+    """运行 OrthoFinder 计算直系同源基因组。
+
+    输入: prepare_orthofinder_inputs 产生的 input 目录；
+    输出: results/orthofinder/{results,orthofinder.done}。
+    """
     input:
         proteins=os.path.join(RESULTS_ROOT, "orthofinder", "input"),
     output:

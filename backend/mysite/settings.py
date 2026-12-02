@@ -198,11 +198,12 @@ INSTALLED_APPS = [
     'allauth.account',
     'allauth.socialaccount',
     'allauth.core',
-    # ORCID / Google 第三方登录 provider 包（allauth 内置 provider，
+    # ORCID / Google / GitHub 第三方登录 provider 包（allauth 内置 provider，
     # 作为 app 注册后，provider registry 会按 {app_config.name}.provider 自动加载，
-    # 从而启用 Google/ORCID 登录流程；使用内置默认 provider 配置，仅凭据走环境变量）
+    # 从而启用对应登录流程；使用内置默认 provider 配置，仅凭据走环境变量）
     'allauth.socialaccount.providers.google',
     'allauth.socialaccount.providers.orcid',
+    'allauth.socialaccount.providers.github',
     'CottonOGD',
     'debug_toolbar',
 ]
@@ -551,6 +552,16 @@ SOCIALACCOUNT_PROVIDERS = {
         'redirect_uris': [
             'https://api.example.com/accounts/orcid/login/callback/',
             env('ORCID_CALLBACK_URL', default='https://api.example.com/accounts/orcid/login/callback/', parse_default=True),
+        ],
+    },
+    # GitHub：使用 github.com 生产环境，默认 scope=user:email（可在凭据里覆盖）；
+    # 凭据与回调地址仅按环境变量覆盖----
+    'github': {
+        'client_id': env('GITHUB_CLIENT_ID', default=''),
+        'client_secret': env('GITHUB_CLIENT_SECRET', default=''),
+        'redirect_uris': [
+            'https://api.example.com/accounts/github/login/callback/',
+            env('GITHUB_CALLBACK_URL', default='https://api.example.com/accounts/github/login/callback/', parse_default=True),
         ],
     },
 }

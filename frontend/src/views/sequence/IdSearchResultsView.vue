@@ -20,9 +20,10 @@
       <el-row :gutter="20" class="mb-6">
         <!-- 左上：基因信息 -->
         <el-col :span="10">
-          <gene-info-card 
-            :gene-data="result" 
+          <gene-info-card
+            :gene-data="result"
             :title="t('gene_basic_information')"
+            :extraAnnotations="annotations"
             class="h-full"
           />
         </el-col>
@@ -1884,7 +1885,30 @@ const processAnnotations = (geneidResult: any[]) => {
       }
     })
   }
+  // 同一基因重复请求/同源源多次注入时去重（按 id_id + annotation_id + annotation）
+  for (const key of Object.keys(newAnnotations)) {
+    const seen = new Set<string>()
+    newAnnotations[key] = newAnnotations[key].filter(row => {
+      const sig = `${row.id_id ?? ''}|${row.annotation_id ?? ''}|${row.annotation ?? ''}`
+      if (seen.has(sig)) return false
+      seen.add(sig)
+      return true
+    })
+  }
   annotations.value = newAnnotations
+}
+
+/** 合并注释时去重，避免同一基因多次加载产生重复行 */
+const mergeAnnotations = (type: string, incoming: Annotation[]) => {
+  const existing = annotations.value[type] || []
+  const seen = new Set(existing.map(row => `${row.id_id ?? ''}|${row.annotation_id ?? ''}|${row.annotation ?? ''}`))
+  const fresh = incoming.filter(row => {
+    const sig = `${row.id_id ?? ''}|${row.annotation_id ?? ''}|${row.annotation ?? ''}`
+    if (seen.has(sig)) return false
+    seen.add(sig)
+    return true
+  })
+  annotations.value[type] = [...existing, ...fresh]
 }
 
 /** 注释表格展示文本：字典 name/description（优先级高于原始 annotation） */
@@ -2167,29 +2191,25 @@ const fetchGeneData = async (db_id: string) => {
           }
 
           if (parsedResult.gene_go_result && parsedResult.gene_go_result.length > 0) {
-            const goAnnotations = parsedResult.gene_go_result.map((item: any) => ({
+            mergeAnnotations('GO_annotation', parsedResult.gene_go_result.map((item: any) => ({
               annotation: `${item.go_type}: ${item.go_description} (${item.go_id})`,
+              annotation_id: item.go_id,
+              annotation_source: 'GO_annotation',
               geneid_id: item.geneid_id,
               genome_id: item.genome_id,
               id_id: item.id_id
-            }))
-            if (!annotations.value.GO_annotation) {
-              annotations.value.GO_annotation = []
-            }
-            annotations.value.GO_annotation = [...annotations.value.GO_annotation, ...goAnnotations]
+            })))
           }
 
           if (parsedResult.gene_kegg_result && parsedResult.gene_kegg_result.length > 0) {
-            const keggAnnotations = parsedResult.gene_kegg_result.map((item: any) => ({
+            mergeAnnotations('KEGG_annotation', parsedResult.gene_kegg_result.map((item: any) => ({
               annotation: `${item.kegg_type}: ${item.kegg_description} (${item.kegg_id})`,
+              annotation_id: item.kegg_id,
+              annotation_source: 'KEGG_annotation',
               geneid_id: item.geneid_id,
               genome_id: item.genome_id,
               id_id: item.id_id
-            }))
-            if (!annotations.value.KEGG_annotation) {
-              annotations.value.KEGG_annotation = []
-            }
-            annotations.value.KEGG_annotation = [...annotations.value.KEGG_annotation, ...keggAnnotations]
+            })))
           }
 
           // 字典补全注释 name/description（失败静默保留原显示）
@@ -2270,33 +2290,30 @@ const loadExpressionData = async (geneId: string, tissue?: string, db_id?: strin
   
   expressionLoading.value = true
   try {
-    const response = await httpInstance.get('/CottonOGD_api/gene_expression/', {
-      params: {
-        gene_id: geneId,
-        tissue: tissue || '',
-        db_id: db_id || ''
-      }
-    })
-    console.log('Expression响应:', response)
-    
-    const data = response.data !== undefined ? response.data : response
-    console.log('Expression数据:', data)
-    
-    if (data && data.results) {
-      expressionData.value = data.results
-      console.log('Expression数据设置成功:', expressionData.value.length, '条')
-      if (data.results.length > 0) {
-        const firstRow = data.results[0]
-        expressionTissues.value = Object.keys(firstRow).filter(key => 
-          key !== 'geneid' && key !== 'genome_id' && key !== 'id'
-        )
-        console.log('Expression tissues:', expressionTissues.value)
-      }
+    // v1 表达接口：db_id 优先，否则 gene_id + genome_id；返回逐样本表达矩阵
+    const body: Record<string, any> = {}
+    if (db_id) {
+      body.db_id = db_id
     } else {
-      console.log('Expression数据为空')
+      body.gene_id = geneId
+      body.genome_id = (result.value as any)?.genome_id || ''
     }
+    if (tissue) body.tissue = tissue
+
+    const data: any = await httpInstance.post(
+      '/CottonOGD_api/api/v1/expression/heatmap/',
+      body
+    )
+    // http 拦截器已解包信封，data 即 {expression, genes, tissues, heatmap_image}
+    const rows = Array.isArray(data?.expression) ? data.expression : []
+    expressionData.value = rows
+    expressionTissues.value = Array.isArray(data?.tissues) ? data.tissues : []
+    console.log('Expression数据设置成功:', rows.length, '行 /',
+                expressionTissues.value.length, '个样本')
   } catch (error) {
     console.error('获取基因表达数据失败:', error)
+    expressionData.value = []
+    expressionTissues.value = []
   } finally {
     expressionLoading.value = false
   }

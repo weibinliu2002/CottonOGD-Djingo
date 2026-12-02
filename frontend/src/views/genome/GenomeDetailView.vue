@@ -279,8 +279,17 @@
                 @click="explore.goTR"
               >
                 <el-icon class="exp-icon" color="#fa8c16"><Aim /></el-icon>
-                <div class="exp-title">Transcription Regulators (TR)</div>
+                <div class="exp-title">Transcriptional Regulators (TR)</div>
                 <div class="exp-sub">TR families &amp; classifications</div>
+              </el-card>
+              <el-card
+                shadow="never"
+                class="explore-card"
+                @click="explore.goPK"
+              >
+                <el-icon class="exp-icon" color="#13c2c2"><Connection /></el-icon>
+                <div class="exp-title">Protein Kinases (PK)</div>
+                <div class="exp-sub">PK families &amp; classifications</div>
               </el-card>
               <el-card
                 shadow="never"
@@ -568,6 +577,7 @@ const explore = {
   // ====== Regulators & Expression ======
   goTF: () => pushWithGenome('/browse/tf'),
   goTR: () => pushWithGenome('/browse/tr'),
+  goPK: () => pushWithGenome('/browse/pk'),
   goExpression: () => pushWithGenome('/expression/gene'),
   goPrimer: () => pushWithGenome('/tools/primer-design'),
 }

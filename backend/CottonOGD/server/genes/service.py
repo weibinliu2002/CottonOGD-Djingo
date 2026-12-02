@@ -40,33 +40,37 @@ def parse_mrna_ids(attributes: str) -> list[str]:
 
 
 def _go_rows_by_db_ids(db_ids: list) -> list[dict]:
-    """按 db_id 取 GO 注释（gene_go + GoTerm），字段与前端约定一致。"""
+    """按 db_id 取 GO 注释（gene_go + 本体字典），字段与前端约定一致。"""
+    from CottonOGD.server.annotations.ontology import go_meta
+
     rows = (gene_go.objects
             .filter(id_id__in=db_ids, go_id__isnull=False)
-            .values('id_id', 'go_id_id', 'go_id__name', 'go_id__namespace',
-                    'go_id__definition'))
+            .values('id_id', 'go_id'))
+    definitions = go_meta()
     return [{
         'id_id': row['id_id'],
-        'go_id': row['go_id_id'],
-        'name': row['go_id__name'] or '',
-        'namespace': row['go_id__namespace'] or '',
-        'description': row['go_id__definition'] or '',
+        'go_id': row['go_id'],
+        'name': (definitions.get(row['go_id']) or {}).get('name', ''),
+        'namespace': (definitions.get(row['go_id']) or {}).get('namespace', ''),
+        'description': (definitions.get(row['go_id']) or {}).get('definition', ''),
     } for row in rows]
 
 
 def _kegg_rows_by_db_ids(db_ids: list) -> list[dict]:
-    """按 db_id 取 KEGG 注释（gene_kegg + KOTerm），字段与前端约定一致。"""
+    """按 db_id 取 KEGG 注释（gene_kegg + 本体字典），字段与前端约定一致。"""
+    from CottonOGD.server.annotations.ontology import ko_meta
+
     rows = (gene_kegg.objects
             .filter(id_id__in=db_ids, kegg_id__isnull=False)
-            .values('id_id', 'kegg_id', 'kegg_id__name', 'kegg_id__full_name',
-                    'kegg_id__ec_number', 'kegg_id__is_enzyme'))
+            .values('id_id', 'kegg_id'))
+    definitions = ko_meta()
     return [{
         'id_id': row['id_id'],
         'kegg_id': row['kegg_id'],
-        'name': row['kegg_id__name'] or '',
-        'description': row['kegg_id__full_name'] or '',
-        'ec_number': row['kegg_id__ec_number'] or '',
-        'is_enzyme': row['kegg_id__is_enzyme'],
+        'name': (definitions.get(row['kegg_id']) or {}).get('name', ''),
+        'description': (definitions.get(row['kegg_id']) or {}).get('full_name', ''),
+        'ec_number': (definitions.get(row['kegg_id']) or {}).get('ec_number', ''),
+        'is_enzyme': (definitions.get(row['kegg_id']) or {}).get('is_enzyme', False),
     } for row in rows]
 
 

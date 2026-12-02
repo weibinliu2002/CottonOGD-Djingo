@@ -36,7 +36,11 @@ export const useFamilyStore = defineStore('family', {
     // 加载状态
     loading: false,
     // 错误信息
-    error: null as string | null
+    error: null as string | null,
+    // === 基因详情页用：按基因组缓存 TF/TR/kinase 三类家族，便于跨三类查找基因所属家族 ===
+    geneFamilyIndex: {} as Record<string, FamilyItem[]>,
+    geneFamilyIndexGenome: '',
+    geneFamilyIndexLoading: false
   }),
   
   getters: {
@@ -48,6 +52,21 @@ export const useFamilyStore = defineStore('family', {
     // 获取家族数量
     familyCount: (state) => {
       return state.familyInfo.length
+    },
+
+    // 跨 TF / TR / kinase 三类查找基因所属家族名（geneid 前缀匹配，兼容 .1 版本后缀）
+    geneFamilyOf: (state) => (geneId: string): string => {
+      const id = (geneId || '').trim()
+      if (!id) return ''
+      for (const cls of ['TF', 'TR', 'kinase']) {
+        const list = state.geneFamilyIndex[cls] || []
+        const hit = list.find((f) => {
+          const fid = f.geneid || ''
+          return fid === id || fid.startsWith(id + '.') || id.startsWith(fid + '.')
+        })
+        if (hit) return hit.TF_name || hit.class_name || ''
+      }
+      return ''
     }
   },
   
@@ -100,6 +119,55 @@ export const useFamilyStore = defineStore('family', {
       }
     },
     
+    // 基因详情页：按基因组一次性拉取 TF / TR / kinase 三类家族并缓存（同一个基因组只拉一次）
+    async ensureGeneFamilyIndex(genome: string) {
+      const g = (genome || '').trim()
+      if (!g) return
+      // 命中缓存：已是该基因组且三类都已就绪
+      if (
+        this.geneFamilyIndexGenome === g &&
+        this.geneFamilyIndex.TF &&
+        this.geneFamilyIndex.TR &&
+        this.geneFamilyIndex.kinase
+      ) {
+        return
+      }
+
+      // 切换基因组时清空旧索引
+      if (this.geneFamilyIndexGenome !== g) {
+        this.geneFamilyIndex = {}
+        this.geneFamilyIndexGenome = g
+      }
+
+      this.geneFamilyIndexLoading = true
+      try {
+        // 后端 family 接口需同时给 genome + Class 才按类过滤，故三类分别请求
+        const classes = ['TF', 'TR', 'kinase']
+        const results = await Promise.all(
+          classes.map(async (cls) => {
+            try {
+              const data = (await httpInstance.post(
+                '/CottonOGD_api/api/v1/meta/families/',
+                { selectedGenome: g, Class: cls }
+              )) as ApiResponse
+              return [cls, parseMaybeJson<FamilyItem[]>(data.family_list, [])] as const
+            } catch (error: any) {
+              console.error(`Error fetching ${cls} families:`, error)
+              return [cls, [] as FamilyItem[]] as const
+            }
+          })
+        )
+        // 仅当基因组未变化时写入，避免快速切换基因组时的竞态
+        if (this.geneFamilyIndexGenome === g) {
+          const index: Record<string, FamilyItem[]> = {}
+          for (const [cls, list] of results) index[cls] = list
+          this.geneFamilyIndex = index
+        }
+      } finally {
+        this.geneFamilyIndexLoading = false
+      }
+    },
+
     // 重置store
     reset() {
       this.familyInfo = []
@@ -108,6 +176,9 @@ export const useFamilyStore = defineStore('family', {
       this.selectedClass = ''
       this.loading = false
       this.error = null
+      this.geneFamilyIndex = {}
+      this.geneFamilyIndexGenome = ''
+      this.geneFamilyIndexLoading = false
     }
   }
 })

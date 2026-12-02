@@ -75,7 +75,7 @@ if SYNTENY_ENABLED:
 
     # ------------------------------------------------------------------ rules
     rule prepare_synteny_input:
-        """Build {genome}.pep + {genome}.bed for jcvi from protein FASTA + GFF."""
+        """从蛋白 FASTA + GFF 构建 jcvi 所需的 {genome}.pep + {genome}.bed。"""
         input:
             pro=os.path.join(RESULTS_DIR, "{genome}", "longest", "pro_longest.fasta"),
             gff=os.path.join(RESULTS_DIR, "{genome}", "sequences", "genes.fixed.gff"),
@@ -96,14 +96,14 @@ if SYNTENY_ENABLED:
                 --out-pep {output.pep} --out-bed {output.bed}
             """
 
-    rule run_synteny:
-        """Compute MCscan blocks + Sankey + jcvi figures (base64) via jcvi, emit JSON.
 
-        jcvi's ``catalog ortholog <a> <b>`` looks for ``{a}.pep/.bed`` and
-        ``{b}.pep/.bed`` *flat* in the directory it runs from, so both genomes'
-        .pep/.bed must share one directory (``input/``), which is ``--pep-dir``.
-        The jcvi figures (karyotype, dotplot, depth) are written as PNGs into
-        ``{pair}/figures/`` and embedded base64 in ``synteny.json``.
+    rule run_synteny:
+        """通过 jcvi 计算 MCscan 共线性块 + Sankey + 图（base64），输出 JSON。
+
+        jcvi 的 ``catalog ortholog <a> <b>`` 期望在运行目录下扁平查找
+        ``{a}.pep/.bed`` 和 ``{b}.pep/.bed``，因此两个基因组的 .pep/.bed
+        必须共享同一目录（即 ``--pep-dir``）。jcvi 图（核型图、点图、深度图）
+        写入 ``{pair}/figures/`` 并 base64 编码进 ``synteny.json``。
         """
         input:
             s_pep=os.path.join(SYNTENY_ROOT, "input", "{source_id}.pep"),
@@ -138,16 +138,15 @@ if SYNTENY_ENABLED:
             """
 
     # ------------------------------------------------------------------ targets
-    # NOTE: not named `_targets` -- that would clobber the Snakefile's default
-    # target list (both live in the same global namespace after include).
+    # 不命名为 `_targets` —— 会与 Snakefile 的默认目标列表冲突（两者在 include 后
+    # 共享同一全局命名空间）。
     _synteny_json_targets = []
     for _p in _synteny_targets():
         _synteny_json_targets.append(os.path.join(_pair_dir(_p), "synteny.json"))
 
-    # Self-pairs: compare each genome against itself so within-genome
-    # (duplication / microsynteny) lookups have a precomputed jcvi result.
-    # These reuse the same run_synteny rule with source_id == target_id, so the
-    # output is <genome>_to_<genome>/synteny.json.
+    # 自配对：每个基因组与自身比较，以便复制/微共线性查询有预计算的 jcvi 结果。
+    # 复用同一条 run_synteny 规则，source_id == target_id，输出为
+    # <genome>_to_<genome>/synteny.json。
     _self_genomes = sorted(
         {gid for p in _read_pairs() for gid in (p["source_id"], p["target_id"])}
     )
@@ -157,12 +156,12 @@ if SYNTENY_ENABLED:
                          "synteny.json")
         )
 
-    # Drop duplicates while preserving order (a genome can appear in many pairs).
+    # 去重并保留顺序（一个基因组可出现在多对中）。
     _synteny_json_targets = list(dict.fromkeys(_synteny_json_targets))
 
     if _synteny_json_targets:
         rule all_synteny:
-            """Compute every configured synteny pair (jcvi MCscan -> JSON),
-            including each genome compared against itself."""
+            """计算所有配置好的 synteny 对（jcvi MCscan -> JSON），
+            包含每个基因组与自身的比较。"""
             input:
                 _synteny_json_targets

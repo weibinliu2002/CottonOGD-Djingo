@@ -1,15 +1,15 @@
-"""Shared helpers for the CottonOGD Snakemake workflow.
+"""workflow 的共享辅助函数。
 
-This file is included by the root Snakefile before any rule file. It only
-contains read-only path/sample helpers; all real work lives in workflow/scripts.
+由根 Snakefile 在任何规则文件前 include；仅包含只读的
+路径/样本解析工具，真正的工作都在 workflow/scripts 里。
 """
 import os
 import re
 import yaml
 
 BASE_DIR = os.path.abspath(config["base_dir"])
-# 结果根目录（即 ``results/``）。Summary 报表、OrthoFinder 聚合目录等
-# 跨基因组产物仍放这里；各基因组的产物统一放在 RESULTS_DIR（results/genome/）下。
+# 结果根目录（即 results/）。跨基因组产物（summary 报表、OrthoFinder 聚合目录等）
+# 仍放在此根目录；各基因组产物统一放在 RESULTS_DIR（results/genome/）下。
 RESULTS_ROOT = os.path.join(BASE_DIR, config["results_dir"])
 # 单个基因组的结果目录：所有按物种拆分的产物（qc/longest/sequences/annotation/
 # publish/jbrowse/blast/upload 等）都落在这个子目录下，按功能与基因组两级归类。
@@ -30,7 +30,7 @@ SAMPLES_FILE = os.path.join(BASE_DIR, config["samples_file"])
 
 
 def _abspath(path):
-    """Resolve a user path relative to base_dir, without requiring existence."""
+    """把用户路径相对 base_dir 解析为绝对路径（无需文件存在）。"""
     if not path:
         return path
     path = os.path.expanduser(str(path))
@@ -38,11 +38,13 @@ def _abspath(path):
 
 
 def _read_yaml(path):
+    """读取 YAML 文件，为空则返回空 dict。"""
     with open(path, "r", encoding="utf-8") as fh:
         return yaml.safe_load(fh) or {}
 
 
 def _infer_species_id(genome, metadata, explicit=None):
+    """推断物种 id：优先 explicit，其次 metadata.species_name，再从文件名推断。"""
     if explicit:
         return str(explicit)
     if metadata and os.path.exists(metadata):
@@ -57,6 +59,7 @@ def _infer_species_id(genome, metadata, explicit=None):
 
 
 def _normalise_sample(raw):
+    """标准化单条 samples 条目：校验 id、补充 enabled/qc_completed、把相对路径变绝对路径。"""
     sid = str(raw.get("id", "")).strip()
     if not sid:
         raise ValueError("samples.yaml entry is missing a non-empty 'id'")
@@ -78,7 +81,7 @@ def _normalise_sample(raw):
 
 
 def _load_samples():
-    """Return the batch manifest, or a one-element list for --config genome=..."""
+    """加载样本清单；--config genome= 时构造单条样本，否则从 samples.yaml 读取。"""
     if config.get("genome"):
         genome = _abspath(config["genome"])
         gff = _abspath(config.get("gff"))
@@ -137,6 +140,7 @@ SAMPLE_MAP = {s["id"]: s for s in SAMPLES}
 
 
 def get_sample(wildcards):
+    """按 species  wildcard 取样本，未知物种抛 KeyError。"""
     sid = wildcards.species
     if sid not in SAMPLE_MAP:
         raise KeyError(f"unknown species wildcard: {sid}")
@@ -144,15 +148,17 @@ def get_sample(wildcards):
 
 
 def spath(wildcards, key, default=None):
+    """取当前样本在 samples.yaml 中的字段（如 genome/gff/metadata）。"""
     return get_sample(wildcards).get(key, default)
 
 
 def qc_completed(wildcards):
-    """QC metrics already present in MySQL for this sample (skip re-running)."""
+    """返回 MySQL 中已记录、可跳过重算的 QC 指标名集合。"""
     return set(get_sample(wildcards).get("qc_completed") or [])
 
 
 def sdir(wildcards, *parts):
+    """拼接单基因组结果子目录：RESULTS_DIR/{species}/parts...。"""
     return os.path.join(RESULTS_DIR, wildcards.species, *parts)
 
 
@@ -162,39 +168,39 @@ def module_enabled(name):
 
 
 def module_opt(name, key, default=None):
+    """读取模块配置项，缺失返回 default。"""
     return config["modules"][name].get(key, default)
 
 
 def resource(name, key):
-    """资源项；config.yaml 的 resources 必须包含该名称。"""
+    """读取资源项（threads/mem_mb 等），config.yaml 的 resources 必须包含该名称。"""
     return config["resources"][name][key]
 
 
 # ---------------------------------------------------------------------------
-# Legacy result reuse
+# Legacy 结果复用
 # ---------------------------------------------------------------------------
-# Heavy steps (eggNOG-mapper, iTAK, ...) have already been run for most species
-# outside this workflow. Those results are kept in legacy directories and can be
-# adopted instead of recomputed. A legacy hit must satisfy both conditions:
-#   1. the file exists in the legacy directory
-#   2. the species is NOT listed in `reuse.exclude` (config.yaml)
-# When a legacy result is adopted, the corresponding run_* rule is not added to
-# the DAG at all, exactly like `qc_completed` skips expensive QC rules.
+# eggNOG-mapper、iTAK 等重型步骤对大多数物种已在工作流外运行完成，结果保存在
+# legacy 目录下，可直接采用而无需重复计算。一条 legacy 命中需同时满足：
+#   1. 文件在 legacy 目录中存在
+#   2. 物种不在 config.yaml 的 `reuse.exclude` 列表中
+# 当 legacy 结果被采用时，对应的 run_* 规则根本不会加入 DAG，就像 qc_completed
+# 跳过昂贵的 QC 规则一样。
 
 _REUSE = config["reuse"]
 _REUSE_EXCLUDE = {str(x) for x in (_REUSE.get("exclude") or [])}
 
 
 def legacy_dir(name):
-    """Legacy root directory for a step, or "" when reuse is not configured."""
+    """返回一个 step 的 legacy 根目录，未配置则返回 "". """
     return str(_REUSE.get(name, {}).get("dir", "") or "")
 
 
 def legacy_file(name, species, filename, dirnames=None):
-    """Absolute path of a legacy result file, or "" when it cannot be reused.
+    """返回 legacy 结果文件的绝对路径，不可复用则返回 ""。
 
-    `dirnames` supplies candidate species directory names (tried in order), for
-    legacy layouts that suffix the species name, e.g. iTAK's `<species>.pro`.
+    `dirnames` 提供候选物种目录名（按顺序尝试），用于布局如 iTAK 的
+    `<species>.pro` 这种在物种名后加后缀的情况。
     """
     root = legacy_dir(name)
     if not root or species in _REUSE_EXCLUDE:
@@ -208,16 +214,15 @@ def legacy_file(name, species, filename, dirnames=None):
 
 
 def has_legacy(name, species, filename):
-    """True when the legacy result for this species exists and may be reused."""
+    """当该物种的 legacy 结果存在且可复用时返回 True。"""
     return bool(legacy_file(name, species, filename))
 
 
 def legacy_flat_file(name, species, filenames):
-    """Path of a legacy result stored as flat files, not one dir per species.
+    """返回以 flat 文件（非 per-species 子目录）存储的 legacy 结果路径。
 
-    `filenames` is tried in order (most trusted first), so a step that was
-    re-run with different tools can prefer one variant over another. Returns ""
-    when nothing usable is found, which disables reuse for that species.
+    `filenames` 按顺序尝试（最可信者优先），以便一个用不同工具重跑的步骤
+    可优先选一种变体。找不到可用文件时返回 ""，此时该步骤不复用、直接运行。
     """
     root = legacy_dir(name)
     if not root or species in _REUSE_EXCLUDE:
@@ -226,13 +231,13 @@ def legacy_flat_file(name, species, filenames):
     for name_ in filenames:
         candidate = name_.format(species=species)
         path = os.path.join(root, candidate)
-        # A zero-byte hit file means the legacy run produced nothing; treat it
-        # as absent so the rule runs instead of parsing an empty result.
+        # 零字节命中文件意味着 legacy 运行未产出任何内容，视为缺失，以免
+        # 解析空结果而让规则反而不运行。
         if os.path.exists(path) and os.path.getsize(path) > 0:
             return path
     return ""
 
 
-# All species ids must be usable as path components and Snakemake wildcards.
+# 所有物种 id 必须能用作路径组件和 Snakemake wildcard。
 wildcard_constraints:
     species=r"[A-Za-z0-9_.-]+"

@@ -512,6 +512,34 @@ def genes_in_region(genome, chrom, start, end):
     } for r in rows]
 
 
+# 基因 ID 转换反查时，目标基因至少要被映射区间覆盖的比例
+# （源基因整个 span liftOver 后往往跨多个目标基因，纯"有重叠"会带出大量擦边基因）
+TARGET_GENE_MIN_COVERAGE = 0.5
+
+
+def filter_target_genes(genes, intervals, min_coverage=TARGET_GENE_MIN_COVERAGE):
+    """按映射区间对目标基因的覆盖比例过滤并排序。
+
+    覆盖比例 = 区间与基因的交集长度 / 基因长度；取所有区间的最大值。
+    保留 >= min_coverage 的基因，按覆盖降序、再按坐标排序。
+    """
+    scored = []
+    for gene in genes:
+        g_len = max(1, gene['end'] - gene['start'] + 1)
+        best = 0.0
+        for iv in intervals:
+            if iv['chr'] != gene['chr']:
+                continue
+            ov = min(iv['end'], gene['end']) - max(iv['start'], gene['start']) + 1
+            if ov > 0:
+                best = max(best, ov / g_len)
+        if best >= min_coverage:
+            scored.append((best, gene))
+    scored.sort(key=lambda x: (-x[0], x[1]['chr'], x[1]['start']))
+    return [{'gene': gene, 'coverage': round(cov, 6)}
+            for cov, gene in scored]
+
+
 # ---------------------------------------------------------------------------
 # 参数解析
 # ---------------------------------------------------------------------------
@@ -638,14 +666,73 @@ def convert_coordinate(source_genome, target_genome, *, regions=None,
     return result
 
 
+def _evidence_to_gene_ids_payload(evidence_result, gene_ids):
+    """把三源证据结果适配成 /conversion/gene-ids/ 的旧契约结构。
+
+    前端只认 {gene_id, status, source, target_genes, target_intervals}；
+    三源合并后 target_genes 按置信度排序（candidates 已按 support_count
+    排好），每个候选附 confidence / supporting_methods 供前端与 CSV 导出。
+    """
+    results = []
+    mapped_count = 0
+    for gid in gene_ids:
+        rec = next((r for r in evidence_result['results'] if r['gene_id'] == gid), None)
+        if rec is None:
+            results.append({'gene_id': gid, 'status': 'not_found',
+                            'source': None, 'target_genes': [],
+                            'target_intervals': []})
+            continue
+        src = rec.get('source_gene') or {}
+        coords = src.get('coords') or None
+        if coords:
+            source = {'chr': coords.get('chr'), 'start': coords.get('start'),
+                      'end': coords.get('end'), 'strand': coords.get('strand')}
+        else:
+            source = None
+        # 候选降级排序：support_count 已排，这里保证高置信在前
+        candidates = rec.get('candidates') or []
+        target_genes = [{
+            'gene_id': c['gene_id'],
+            'confidence': c.get('confidence'),
+            'supporting_methods': c.get('supporting_methods') or [],
+            'support_count': c.get('support_count', 0),
+            'og_codes': c.get('og_codes') or [],
+            'block_ids': c.get('block_ids') or [],
+        } for c in candidates]
+        if target_genes:
+            mapped_count += 1
+            state = 'mapped'
+        else:
+            state = 'unmapped' if rec.get('status') == 'unmapped' else rec.get('status', 'unmapped')
+        results.append({
+            'gene_id': gid,
+            'status': state,
+            'confidence': rec.get('confidence', 'none'),
+            'source': source,
+            'target_genes': target_genes,
+            # 三源模式没有单独的 target_intervals（liftOver 区间在 candidates
+            # 的 aliases 里），保持空数组即可，前端对空值已有兜底
+            'target_intervals': [],
+        })
+    return {
+        'source_genome': evidence_result['source_genome'],
+        'target_genome': evidence_result['target_genome'],
+        'tool': evidence_result.get('tool'),
+        'methods': evidence_result.get('methods') or [],
+        'results': results,
+        'count': len(results),
+        'mapped': mapped_count,
+    }
+
+
 def convert_gene_ids(source_genome, target_genome, gene_ids, *, tool=None,
-                     min_match=None, min_map_ratio=None):
+                     min_match=None, min_map_ratio=None, methods=None):
     """基因 ID 转换（source -> target）。
 
-    流程：geneid -> 源基因坐标（tabix gff.gz）-> 工具区间转换
-    -> 目标基因组同位置基因（tabix gff.gz 反查）。
+    优先走三源证据（liftOver / JCVI 共线性 / OrthoFinder）合并打分，
+    一对多时按置信度筛选排序；任一来源不可用时自动降级为可用来源，
+    全部不可用才回退到纯坐标映射（chain liftOver + 区间反查）。
     """
-    chain_path = require_chain(source_genome, target_genome)
     gene_ids = dedupe(split_ids(gene_ids))
     if not gene_ids:
         raise ValidationError('gene_ids 不能为空')
@@ -653,6 +740,22 @@ def convert_gene_ids(source_genome, target_genome, gene_ids, *, tool=None,
         raise InvalidValueError(f'一次最多 {MAX_BATCH} 个基因 ID')
     tool, min_match, min_map_ratio = parse_tool_params(
         tool, min_match, min_map_ratio)
+
+    # 优先三源证据（liftOver + 共线性 + OrthoFinder 合并打分）；该基因组对
+    # 没有任何证据来源时（连 chain 都没有 / OrthoFinder 未覆盖）才走纯坐标映射
+    try:
+        # 局部导入：避免 conversion 与 evidence 在模块加载期互相牵连
+        from CottonOGD.server.conversion import evidence as evidence_mod
+        ev = evidence_mod.gene_id_evidence(
+            source_genome, target_genome, gene_ids,
+            methods=methods, tool=tool,
+            min_match=min_match, min_map_ratio=min_map_ratio,
+        )
+        return _evidence_to_gene_ids_payload(ev, gene_ids)
+    except (NotFoundError, ConfigurationError):
+        logger.info(
+            'convert_gene_ids: 三源证据不可用，回退纯坐标映射 %s -> %s',
+            source_genome, target_genome)
 
     # 1) 源基因坐标
     source_info = {gene_id: gene_coords(source_genome, gene_id)
@@ -702,13 +805,16 @@ def convert_gene_ids(source_genome, target_genome, gene_ids, *, tool=None,
                             'source': source, 'target_genes': [],
                             'target_intervals': []})
             continue
-        target_genes, seen = [], set()
+        # 先粗查区间内全部重叠基因，再按覆盖比例过滤（避免擦边基因误命中）
+        candidates, seen = [], set()
         for iv in intervals:
             for gene in genes_in_region(target_genome, iv['chr'],
                                         iv['start'], iv['end']):
                 if gene['gene_id'] not in seen:
                     seen.add(gene['gene_id'])
-                    target_genes.append(gene)
+                    candidates.append(gene)
+        filtered = filter_target_genes(candidates, intervals)
+        target_genes = [item['gene'] for item in filtered]
         if target_genes:
             mapped_count += 1
             state = 'mapped'
@@ -719,6 +825,7 @@ def convert_gene_ids(source_genome, target_genome, gene_ids, *, tool=None,
             'status': state,
             'source': source,
             'target_genes': target_genes,
+            'target_coverages': [item['coverage'] for item in filtered],
             'target_intervals': intervals,
         })
 

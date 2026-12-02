@@ -26,7 +26,8 @@ from CottonOGD.server import annotation_index as idx
 
 logger = logging.getLogger(__name__)
 
-DICT_SOURCES = ('uniprot', 'interproscan', 'eggnog', 'unifire')
+DICT_SOURCES = ('uniprot', 'interproscan', 'eggnog', 'unifire',
+                'go', 'ko', 'pathway')
 
 DOMAIN_NAMESPACES = (
     'PF', 'SM', 'CDD', 'PTHR', 'SSF', 'G3DSA', 'PIRSF', 'TIGR',

@@ -13,6 +13,7 @@ from CottonOGD.common.errors import (
     NotFoundError,
     ValidationError,
 )
+from CottonOGD.models import TranscriptMaster
 from CottonOGD.server.genes.id_resolver import resolve_db_ids
 from CottonOGD.server.seq_fetch import fetch_by_id, fetch_region
 
@@ -49,23 +50,44 @@ def _gene_targets(db_ids: list) -> list[tuple]:
                 .values_list('id', 'geneid', 'genome__name'))
 
 
+def _transcript_ids(db_id: int, genome_name: str) -> list[str]:
+    """该基因的全部转录本 ID（与 FASTA 产物文件 ID 一致，带版本号）。"""
+    return list(
+        TranscriptMaster.objects
+        .filter(id_id=db_id, genome__name=genome_name)
+        .values_list('transcriptid', flat=True)
+    )
+
+
 def gene_sequences(db_id=None, gene_id='', genome_id='') -> dict:
-    """按 db_id 或 gene_id+genome_id 返回多类型序列。"""
+    """按 db_id 或 gene_id+genome_id 返回多类型序列。
+
+    产物序列（mrna/cds/protein/cdna）按转录本 ID 匹配 FASTA（FASTA 头为
+    TranscriptMaster.transcriptid，如 Gano_01G007960.1）；上下游序列按
+    基因级别匹配（FASTA 头为 geneid + 版本号，如 Gano_03G008950.1）。
+    """
     db_ids = _resolve_ids(db_id, gene_id, genome_id)
     seq_data = {field: [] for field in SEQ_FIELDS.values()}
     for db_id, geneid, genome in _gene_targets(db_ids):
         if not (geneid and genome):
             continue
+        transcript_ids = _transcript_ids(db_id, genome)
         for gene_type, field, file_type in SEQ_TYPES:
-            seq = fetch_by_id(genome, file_type, geneid)
-            if not seq:
-                continue
-            seq_data[field].append({
-                'db_id': db_id,
-                'gene_type': gene_type,
-                'mrna_id': geneid,
-                'seq': seq,
-            })
+            # 上下游：按基因级别；产物：按转录本级别
+            if gene_type in ('upstream', 'downstream'):
+                candidates = [geneid + '.1', geneid]
+            else:
+                candidates = transcript_ids or [geneid + '.1', geneid]
+            for tid in candidates:
+                seq = fetch_by_id(genome, file_type, tid)
+                if not seq:
+                    continue
+                seq_data[field].append({
+                    'db_id': db_id,
+                    'gene_type': gene_type,
+                    'mrna_id': tid,
+                    'seq': seq,
+                })
     return {'seq': seq_data}
 
 

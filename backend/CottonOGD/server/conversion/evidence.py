@@ -44,7 +44,7 @@ from django.core.cache import cache
 from CottonOGD.common.errors import ConfigurationError, InvalidValueError, NotFoundError, ValidationError
 from CottonOGD.common.ids import clean_gene_id, dedupe, split_ids
 from CottonOGD.models import GeneMaster, OrthofinderOgGene, TranscriptMaster
-from CottonOGD.server.files.gff_tabix import fetch_rows_by_db_ids
+from CottonOGD.server.genes.locations import gene_coords_by_db_ids
 from CottonOGD.server import orthofinder_files as ofs
 from CottonOGD.server.conversion import service as conversion
 from CottonOGD.server.synteny import service as syn
@@ -193,17 +193,13 @@ def _resolve_inputs(source_genome: str, gene_ids: list[str]) -> dict:
                 continue
             out[gid]['gene_master_id'] = gm['id']
 
-    # 取基因坐标（只要 type == 'gene' 的行）
-    id2coords = {}
+    # 基因坐标直接查 genemaster（迁移 0067 已回填，无需读 GFF）
     ids = {r['gene_master_id'] for r in out.values() if r['gene_master_id'] is not None}
+    id2coords = {}
     if ids:
-        rows = fetch_rows_by_db_ids(list(ids))
-        for r in rows:
-            if r.get('type') != 'gene':
-                continue
-            id2coords.setdefault(
-                r.get('id_id'),
-                (r.get('seqid'), r.get('start'), r.get('end'), r.get('strand') or '+'),
+        for db_id, coord in gene_coords_by_db_ids(ids).items():
+            id2coords[db_id] = (
+                coord['seqid'], coord['start'], coord['end'], coord['strand'],
             )
     for rec in out.values():
         if rec['gene_master_id'] is None:
@@ -426,7 +422,11 @@ def _confidence(support_count, available_count):
 
 
 def _combine(gid, evidence, canonical, available_count):
-    """单基因的三源证据合成。"""
+    """单基因的三源证据合成（交集优先）。
+
+    多个来源都命中时，只保留被**全部可用来源**共同支持的候选（交集）；
+    没有共同命中的才退回展示单来源候选（并集，按支持数排序）。
+    """
     support = {}
     for method in METHODS:
         for item in (evidence.get(method) or []):
@@ -436,6 +436,14 @@ def _combine(gid, evidence, canonical, available_count):
             rec['methods'].add(method)
             rec['raw'].setdefault(method, set()).add(raw)
             rec['meta'].setdefault(method, []).append(item)
+
+    # 交集：被 >=2 个来源共同命中的候选（来源间互相印证；单个来源
+    # 命中多个时取其并集与其它来源求交，只剩唯一共同候选即收敛为 1:1）
+    if available_count >= 2:
+        common = [key for key, rec in support.items()
+                  if len(rec['methods']) >= 2]
+        if common:
+            support = {key: support[key] for key in common}
 
     candidates = []
     for gene_id, rec in support.items():

@@ -63,7 +63,8 @@
               </a>
               <ul class="dropdown-menu">
                 <li><router-link class="dropdown-item" to="/browse/tf">{{ t('transcription_factors_') }}</router-link></li>
-                <li><router-link class="dropdown-item" to="/browse/tr">{{ t('transposons') }}</router-link></li>
+                <li><router-link class="dropdown-item" to="/browse/tr">{{ t('transcriptional_regulators') }}</router-link></li>
+                <li><router-link class="dropdown-item" to="/browse/pk">{{ t('protein_kinases') }}</router-link></li>
               </ul>
             </li>
             <li class="nav-item dropdown">
@@ -82,8 +83,7 @@
               <ul class="dropdown-menu">
                 <li><router-link class="dropdown-item" to="/annotation/go">{{ t('go_annotation') }}</router-link></li>
                 <li><router-link class="dropdown-item" to="/annotation/kegg">{{ t('kegg_annotation') }}</router-link></li>
-                <li><router-link class="dropdown-item" to="/annotation/eggnog">{{ t('eggnog_annotation') }}</router-link></li>
-                <li><router-link class="dropdown-item" to="/annotation/interproscan">{{ t('interproscan_annotation') }}</router-link></li>
+                <!-- /annotation/eggnog 和 /annotation/interproscan 路由已移除，不再在 Function 模块下展示 -->
                 <li><router-link class="dropdown-item" to="/enrichment/go">{{ t('go_enrichment') }}</router-link></li>
                 <li><router-link class="dropdown-item" to="/enrichment/kegg">{{ t('kegg_enrichment') }}</router-link></li>
                 <li><router-link class="dropdown-item" to="/visualization/ppi">{{ t('ppi') }}</router-link></li>
@@ -117,6 +117,7 @@
                 <li><router-link class="dropdown-item" to="/sequence/search">{{ t('id_search') }}</router-link></li>
                 <li><router-link class="dropdown-item" to="/sequence/blast">BLASTP</router-link></li>
                 <li><router-link class="dropdown-item" to="/tools/primer-design">{{ t('primer_design') }}</router-link></li>
+                <li><router-link class="dropdown-item" to="/tools/motif">{{ t('motif_analysis') }}</router-link></li>
                 <li><router-link class="dropdown-item" to="/tools/conversion">{{ t('conversion') }}</router-link></li>
                 <li><router-link class="dropdown-item" to="/sequence/server">{{ t('sequence_server') }}</router-link></li>
                 <li class="dropdown-divider"></li>

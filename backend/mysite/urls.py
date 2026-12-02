@@ -21,6 +21,7 @@ from debug_toolbar.toolbar import debug_toolbar_urls
 from CottonOGD.api.auth.oauth import (
     google_oauth_callback,
     orcid_oauth_callback,
+    github_oauth_callback,
 )
 # 基因组下载旧别名：与 v1/files/genome/<id>/<type>/ 共用同一个视图/服务
 from CottonOGD.api.files.views import genome_download as download_genome_file
@@ -63,9 +64,10 @@ urlpatterns = [
                                          'tf_phylogeny')},
             name='tf_tree_file'),
 
-    # 第三方 OAuth 回调（ORCID/Google：签发 SimpleJWT + 跳前端回调页）
+    # 第三方 OAuth 回调（ORCID/Google/GitHub：签发 SimpleJWT + 跳前端回调页）
     path('accounts/google/login/callback/', google_oauth_callback),
     path('accounts/orcid/login/callback/', orcid_oauth_callback),
+    path('accounts/github/login/callback/', github_oauth_callback),
 ] + static(
     '/data/genome/',
     document_root=os.path.join(settings.BASE_DIR, 'data', 'genome'),

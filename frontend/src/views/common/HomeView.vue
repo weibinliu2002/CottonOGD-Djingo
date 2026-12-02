@@ -150,6 +150,7 @@ const moduleEntries = [
     links: [
       { labelKey: 'tf', to: '/browse/tf' },
       { labelKey: 'tr', to: '/browse/tr' },
+      { labelKey: 'pk', to: '/browse/pk' },
     ],
   },
 ]

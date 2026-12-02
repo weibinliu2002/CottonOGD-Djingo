@@ -7,22 +7,39 @@
           <h3>{{ t('conversion_title') }}</h3>
           <p class="conversion-desc">{{ t('conversion_desc') }}</p>
 
-          <!-- 转换方向 -->
+          <!-- 转换方向：来源与目标分开选择，方便逐侧查找/筛选 -->
           <div class="mt-3" v-loading="pairsLoading">
             <h4 class="sidebar-title">{{ t('conversion_direction') }}</h4>
-            <el-select
-              v-model="selectedPair"
-              class="w-100 mt-2"
-              :placeholder="t('conversion_select_placeholder')"
-              filterable
-            >
-              <el-option
-                v-for="pair in pairs"
-                :key="pairKey(pair)"
-                :label="`${pair.source} → ${pair.target}`"
-                :value="pairKey(pair)"
-              />
-            </el-select>
+            <div class="d-flex gap-2 mt-2">
+              <el-select
+                v-model="selectedSource"
+                class="flex-1"
+                :placeholder="t('conversion_source_placeholder')"
+                filterable
+                @change="onSourceChange"
+              >
+                <el-option
+                  v-for="s in sources"
+                  :key="s"
+                  :label="s"
+                  :value="s"
+                />
+              </el-select>
+              <el-select
+                v-model="selectedTarget"
+                class="flex-1"
+                :placeholder="t('conversion_target_placeholder')"
+                filterable
+                :disabled="!targets.length"
+              >
+                <el-option
+                  v-for="tgt in targets"
+                  :key="tgt"
+                  :label="tgt"
+                  :value="tgt"
+                />
+              </el-select>
+            </div>
             <el-alert
               v-if="pairsError"
               :title="t('conversion_load_pairs_failed')"
@@ -263,7 +280,10 @@ const pairsLoading = ref(false)
 const pairsError = ref(false)
 const pairs = ref<ConversionPair[]>([])
 const tools = ref<{ crossmap?: boolean; liftover?: boolean }>({})
-const selectedPair = ref('')
+const sources = ref<string[]>([])
+const targets = ref<string[]>([])
+const selectedSource = ref('')
+const selectedTarget = ref('')
 
 const activeMode = ref<'coord' | 'gene'>('coord')
 const regionInput = ref('')
@@ -272,7 +292,7 @@ const converting = ref(false)
 const regionError = ref('')
 const geneError = ref('')
 
-const tool = ref('crossmap')
+const tool = ref('liftover')
 const minMatch = ref(0.5)
 const minMapRatio = ref(0.5)
 
@@ -292,10 +312,20 @@ const summaryText = computed(() => {
   return t('conversion_mapped_summary', { mapped, count: payload.count ?? rows.value.length })
 })
 
-const pairKey = (pair: ConversionPair) => `${pair.source}|${pair.target}`
-
-const selectedSource = computed(() => (selectedPair.value ? selectedPair.value.split('|')[0] : ''))
-const selectedTarget = computed(() => (selectedPair.value ? selectedPair.value.split('|')[1] : ''))
+const onSourceChange = () => {
+  if (!selectedSource.value) {
+    targets.value = []
+    selectedTarget.value = ''
+    return
+  }
+  const sourceTargets = pairs.value
+    .filter(p => p.source === selectedSource.value)
+    .map(p => p.target)
+  targets.value = Array.from(new Set(sourceTargets))
+  if (!targets.value.includes(selectedTarget.value)) {
+    selectedTarget.value = targets.value[0] || ''
+  }
+}
 
 const statusLabel = (status: string) => {
   const map: Record<string, string> = {
@@ -353,11 +383,15 @@ const loadPairs = async () => {
     const data = await apiGet<PairsPayload>('/CottonOGD_api/api/v1/conversion/pairs/')
     pairs.value = data?.pairs || []
     tools.value = data?.tools || {}
-    if (data?.default_tool && tools.value[data.default_tool as 'crossmap' | 'liftover']) {
-      tool.value = data.default_tool
+    // 默认使用 liftover（后端 default_tool 为 crossmap，此处不采用）
+    if (!tools.value.liftover && tools.value.crossmap) {
+      tool.value = 'crossmap'
     }
-    if (pairs.value.length > 0 && !selectedPair.value) {
-      selectedPair.value = pairKey(pairs.value[0]!)
+    if (pairs.value.length > 0) {
+      sources.value = Array.from(new Set(pairs.value.map(p => p.source)))
+      selectedSource.value = sources.value[0] || ''
+      // 初始化时手动触发一次，填充目标基因组下拉
+      onSourceChange()
     }
   } catch (e) {
     console.error('加载转换方向失败:', e)
@@ -417,16 +451,72 @@ const runConvert = async () => {
   }
 }
 
+/**
+ * 示例数据：从后端取源基因组真实存在的基因及其坐标，
+ * 避免不同基因组染色体/基因命名风格不同（如 Chr01 vs Ghir_A01）导致示例无效。
+ * 链路：Meilisearch 空查询（按基因组过滤）取若干基因 ID -> genes/lookup/ 拿 gene 区间。
+ */
+const exampleLoading = ref(false)
+const exampleCache = ref<{ geneIds: string; regions: string } | null>(null)
+
+const loadExampleGenes = async () => {
+  if (!selectedSource.value || exampleLoading.value) return
+  exampleLoading.value = true
+  try {
+    const res = await apiPost<any>('/CottonOGD_api/api/v1/search/indexes/genemaster/search/', {
+      q: '',
+      limit: 4,
+      filter: `genome_id = "${selectedSource.value}"`,
+    })
+    const geneIds: string[] = (res?.hits || res?.items || []).map((h: any) => h.geneid).filter(Boolean)
+    if (!geneIds.length) return
+
+    const lookup = await apiPost<any>('/CottonOGD_api/api/v1/genes/lookup/', {
+      gene_id: geneIds.join('\n'),
+      genome_id: selectedSource.value,
+      mode: 'summary',
+      request_id: `conversion_example_${Date.now()}`,
+    })
+    let geneInfo = lookup?.gene_info_result || []
+    if (typeof geneInfo === 'string') {
+      try { geneInfo = JSON.parse(geneInfo) } catch { geneInfo = [] }
+    }
+    const geneRows = geneInfo.filter((r: any) => r.type === 'gene' && r.seqid && r.start && r.end)
+
+    const idList = geneRows.length
+      ? geneRows.map((r: any) => r.geneid || r.ID)
+      : geneIds
+    const regionList = geneRows.slice(0, 2).map((r: any) => `${r.seqid}:${r.start}-${r.end}`)
+
+    exampleCache.value = {
+      geneIds: idList.slice(0, 2).join('\n'),
+      regions: regionList.length ? regionList.join('\n') : '',
+    }
+  } catch (e) {
+    console.error('加载示例基因失败:', e)
+  } finally {
+    exampleLoading.value = false
+  }
+}
+
 const loadRegionExample = () => {
-  const pair = pairs.value.find(p => pairKey(p) === selectedPair.value)
-  const chr = pair?.source?.split('_')[0] || 'Ghjin_A01'
-  regionInput.value = `${chr}:18209-20827\n${chr}:12659-26788`
+  if (exampleCache.value?.regions) {
+    regionInput.value = exampleCache.value.regions
+  } else {
+    loadExampleGenes().then(() => {
+      if (exampleCache.value?.regions) regionInput.value = exampleCache.value.regions
+    })
+  }
 }
 
 const loadGeneExample = () => {
-  const pair = pairs.value.find(p => pairKey(p) === selectedPair.value)
-  const prefix = pair?.source?.split('_')[0] || 'Ghjin'
-  geneInput.value = `${prefix}A01G000100\n${prefix}A01G000200`
+  if (exampleCache.value?.geneIds) {
+    geneInput.value = exampleCache.value.geneIds
+  } else {
+    loadExampleGenes().then(() => {
+      if (exampleCache.value?.geneIds) geneInput.value = exampleCache.value.geneIds
+    })
+  }
 }
 
 const exportCsv = () => {

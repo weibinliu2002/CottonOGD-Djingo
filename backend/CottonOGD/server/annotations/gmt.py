@@ -1,542 +1,321 @@
-"""GMT (Gene Matrix Transpose) generation for GO and KEGG enrichment analysis.
+"""GO / KEGG 富集 GMT 检索层（只读）。
 
-Generates GMT files from MySQL annotation data, cached per genome.
-Format: GO_KEGG_ID\tDescription\tGene1,Gene2,...
-Used by gseapy for ORA and GSEA enrichment analysis.
+本模块**不生成数据**：GMT 由 ``scripts/build_enrichment_gmt.py`` 预先构建，
+写入 ``data/annotation_db/enrichment/``。server 层只负责读取这些本地文件，
+把基因集与术语元数据交给 gseapy 做 ORA / GSEA，并规整输出。
+
+目录约定::
+
+    data/annotation_db/enrichment/
+        go/<genome>.gmt         一个基因组一个 GO GMT（BP+MF+CC）
+        go/go_terms.json        GO 术语 name / namespace
+        kegg/<genome>.gmt       一个基因组一个 KEGG GMT（全部 KO 通路）
+        kegg/kegg_terms.json    通路 name / full_name / category
+        manifest.json           每基因组构建统计
+        version.json            版本信息
 """
-
 from __future__ import annotations
 
-import hashlib
+import gzip
 import json
+import logging
 import os
-import re
-from collections import defaultdict
-from datetime import datetime
-from typing import Any, Dict, List, Optional, Set, Tuple
+from functools import lru_cache
 
-from django.db import connection
+from django.conf import settings
 
-from CottonOGD.models import GeneMaster, GoTerm, gene_go, KOTerm, gene_kegg, MetabolicPathway, Category
+logger = logging.getLogger(__name__)
 
+# GoTerm.namespace -> 前端短码
+NAMESPACE_TO_SHORT = {
+    'biological_process': 'BP',
+    'molecular_function': 'MF',
+    'cellular_component': 'CC',
+}
+SHORT_TO_NAMESPACE = {v: k for k, v in NAMESPACE_TO_SHORT.items()}
 
-# ---------------------------------------------------------------------------
-# Paths
-# ---------------------------------------------------------------------------
+ENRICH_DIR = os.path.join(settings.BASE_DIR, 'data', 'annotation_db',
+                          'enrichment')
+GO_DIR = os.path.join(ENRICH_DIR, 'go')
+KEGG_DIR = os.path.join(ENRICH_DIR, 'kegg')
+MANIFEST_FILE = os.path.join(ENRICH_DIR, 'manifest.json')
+VERSION_FILE = os.path.join(ENRICH_DIR, 'version.json')
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(
-    __file__.replace('CottonOGD', 'CottonOGD')  # noqa
-)))
 
-# Data directory for cached GMT files
-GMT_DIR = os.path.join(BASE_DIR, 'data', 'gmt')
-GMT_VERSION_FILE = os.path.join(GMT_DIR, '.version.json')
+def _safe_name(name: str) -> str:
+    return (name or '').strip().replace(os.sep, '_').replace('/', '_') or 'unknown'
 
-# Ensure GMT directory exists
-os.makedirs(GMT_DIR, exist_ok=True)
 
-
-# ---------------------------------------------------------------------------
-# GMT Core Data Structures
-# ---------------------------------------------------------------------------
-
-GMTLine = Tuple[str, str, str]  # (go_id/ko_id, description, gene_list_as_string)
-
-
-# ---------------------------------------------------------------------------
-# GMT Generation from MySQL
-# ---------------------------------------------------------------------------
-
-def generate_go_gmt(genome: Optional[str] = None) -> Dict[str, List[GMTLine]]:
-    """Generate GMT lines for GO terms (BP, MF, CC).
-
-    Args:
-        genome: Optional genome name. If None, generates for all genomes.
-
-    Returns:
-        Dict mapping namespace ('BP', 'MF', 'CC') to list of (id, name, genes) tuples.
-    """
-    namespace_to_short = {
-        'biological_process': 'BP',
-        'molecular_function': 'MF',
-        'cellular_component': 'CC',
-    }
-
-    result = {'BP': [], 'MF': [], 'CC': []}
-
-    # Build genome filter
-    genome_filter = ''
-    if genome:
-        # Find genome ID by name
-        try:
-            species = GeneMaster.objects.using(connection.alias or 'default') \
-                .filter(genome__name=genome) \
-                .values_list('genome_id', flat=True)[:1]
-            if species:
-                genome_filter = f"AND gg.id_id IN (SELECT id FROM genemaster WHERE genome_id IN ({','.join(['%s']*len(species))}))"
-                # Simpler: just filter by genome name in the query
-        except Exception:
-            pass
-
-    # Query gene_go joined with GoTerm for each namespace
-    for ns_key, ns_short in namespace_to_short.items():
-        go_ids = GoTerm.objects.using(connection.alias or 'default') \
-            .filter(namespace=ns_key, is_obsolete=False) \
-            .values_list('id', flat=True)
-
-        if not go_ids:
-            continue
-
-        # Get all gene associations for these GO terms
-        # gene_go: id_id -> GeneMaster, go_id_id -> GoTerm
-        go_gene_map = defaultdict(set)  # go_id -> set of geneids
-
-        with connection.cursor() as cursor:
-            # Build query to get gene -> GO term mappings
-            placeholders = ','.join(['%s'] * len(go_ids)) if go_ids else '0'
-            cursor.execute(f"""
-                SELECT gg.id_id, ga.geneid
-                FROM gene_go gg
-                JOIN genemaster ga ON gg.id_id = ga.id
-                WHERE gg.go_id_id IN ({placeholders})
-                  AND gg.go_id_id IS NOT NULL
-            """, list(go_ids) if go_ids else [])
-
-            for row in cursor.fetchall():
-                gene_db_id, geneid = row
-                if geneid:
-                    go_gene_map[gene_db_id].add(str(geneid))
-
-        # Actually, we need go_id -> gene mapping, let me redo this
-        # Get go_id -> geneid mapping
-        go_to_genes = defaultdict(set)
-
-        with connection.cursor() as cursor:
-            cursor.execute("""
-                SELECT gg.go_id_id, gg.id_id
-                FROM gene_go gg
-                WHERE gg.go_id_id IN ({placeholders})
-                  AND gg.go_id_id IS NOT NULL
-            """.format(placeholders=placeholders if go_ids else '0'),
-                list(go_ids) if go_ids else [])
-
-            for row in cursor.fetchall():
-                go_id_db, gene_db_id = row
-                if go_id_db and gene_db_id:
-                    # Get the actual GO ID
-                    try:
-                        go_term = GoTerm.objects.using(connection.alias or 'default') \
-                            .get(id=go_id_db)
-                        go_to_genes[str(go_term.id)].add(str(gene_db_id))
-                    except Exception:
-                        go_to_genes[str(go_id_db)].add(str(gene_db_id))
-
-        # Now build GMT lines: for each GO term, list all genes associated
-        # But we want: GO_ID -> Name -> all genes that have this GO term
-        # We need reverse: for each GO term, which genes have it
-
-        # Get all gene IDs that appear in the associations
-        all_gene_ids = set()
-        for gene_set in go_to_genes.values():
-            all_gene_ids.update(gene_set)
-
-        # Get geneid -> geneid mapping
-        gene_id_map = {}
-        if all_gene_ids:
-            with connection.cursor() as cursor:
-                cursor.execute("""
-                    SELECT id, geneid FROM genemaster
-                    WHERE id IN ({placeholders})
-                """.format(placeholders=','.join(['%s'] * len(all_gene_ids))),
-                    list(all_gene_ids))
-                for row in cursor.fetchall():
-                    gene_id_map[row[0]] = row[1]
-
-        # Build GMT lines: each GO term -> (GO_ID, Name, comma-separated genes)
-        for go_id in go_ids:
-            try:
-                go_term = GoTerm.objects.using(connection.alias or 'default') \
-                    .get(id=go_id)
-                go_ns_short = namespace_to_short.get(go_term.namespace, 'Unknown')
-                go_name = go_term.name
-
-                # Get genes with this GO term
-                genes_with_go = go_to_genes.get(str(go_id), set())
-
-                # Convert gene DB IDs to gene symbols
-                gene_symbols = []
-                for db_id in genes_with_go:
-                    if db_id in gene_id_map:
-                        gene_symbols.append(gene_id_map[db_id])
-
-                # Only add if there are genes associated
-                if gene_symbols:
-                    genes_str = ','.join(sorted(set(gene_symbols)))
-                    result[go_ns_short].append((str(go_id), go_name, genes_str))
-            except Exception:
-                # GO term might be obsolete or not found
-                continue
-
-    return result
-
-
-def generate_kegg_gmt(genome: Optional[str] = None) -> Dict[str, List[GMTLine]]:
-    """Generate GMT lines for KEGG pathways and KO terms.
-
-    Args:
-        genome: Optional genome name. If None, generates for all genomes.
-
-    Returns:
-        Dict mapping pathway type to list of (ko_id, pathway_name, genes) tuples.
-    """
-    result = {
-        'pathway': [],  # KEGG pathway entries
-        'ko': [],  # KO term entries
-    }
-
-    # Get all KO terms
-    ko_terms = KOTerm.objects.using(connection.alias or 'default').all()
-
-    # Build KO -> gene mapping from gene_kegg
-    ko_to_genes = defaultdict(set)
-
-    with connection.cursor() as cursor:
-        cursor.execute("""
-            SELECT gk.id_id, k.ko_id
-            FROM gene_kegg gk
-            JOIN ko_term k ON gk.kegg_id_id = k.ko_id
-            WHERE gk.kegg_id_id IS NOT NULL
-        """)
-
-        for row in cursor.fetchall():
-            gene_db_id, ko_id = row
-            if gene_db_id and ko_id:
-                ko_to_genes[str(ko_id)].add(str(gene_db_id))
-
-    # Get gene ID mapping
-    gene_id_map = {}
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT id, geneid FROM genemaster")
-        for row in cursor.fetchall():
-            gene_id_map[row[0]] = row[1]
-
-    # Build KO GMT lines
-    for ko_term in ko_terms:
-        ko_id = ko_term.ko_id
-        ko_name = ko_term.name or ko_id
-
-        genes_with_ko = ko_to_genes.get(ko_id, set())
-        gene_symbols = []
-        for db_id in genes_with_ko:
-            if db_id in gene_id_map:
-                gene_symbols.append(gene_id_map[db_id])
-
-        if gene_symbols:
-            genes_str = ','.join(sorted(set(gene_symbols)))
-            result['ko'].append((ko_id, ko_name, genes_str))
-
-    # Build pathway GMT lines from MetabolicPathway + PathwayEnzyme
-    # Get all pathways
-    pathways = MetabolicPathway.objects.using(connection.alias or 'default').all()
-
-    # Get KO -> pathway mapping from PathwayEnzyme
-    ko_to_pathways = defaultdict(set)  # ko_id -> set of pathway_ids
-    pathway_to_genes = defaultdict(set)  # pathway_id -> set of gene IDs
-
-    with connection.cursor() as cursor:
-        cursor.execute("""
-            SELECT pe.pathway_id, pe.enzyme_id
-            FROM pathway_enzyme pe
-        """)
-
-        for row in cursor.fetchall():
-            pathway_id, enzyme_id = row
-            if pathway_id and enzyme_id:
-                ko_to_pathways[str(enzyme_id)].add(str(pathway_id))
-
-    # Now get genes per pathway via KO
-    for pathway in pathways:
-        pathway_id = pathway.pathway_id
-        pathway_name = pathway.name or pathway_id
-
-        # Get all KO IDs for this pathway via PathwayEnzyme
-        # Then get genes for those KOs
-        genes_in_pathway = set()
-
-        # Get pathway KO IDs
-        with connection.cursor() as cursor:
-            cursor.execute("""
-                SELECT DISTINCT pe.enzyme_id
-                FROM pathway_enzyme pe
-                WHERE pe.pathway_id = %s
-            """, [pathway_id])
-
-            pathway_ko_ids = [row[0] for row in cursor.fetchall()]
-
-        for ko_id in pathway_ko_ids:
-            genes_with_ko = ko_to_genes.get(ko_id, set())
-            for db_id in genes_with_ko:
-                if db_id in gene_id_map:
-                    genes_in_pathway.add(gene_id_map[db_id])
-
-        if genes_in_pathway:
-            gene_symbols = sorted(set(
-                gene_id_map.get(db_id, str(db_id)) for db_id in genes_in_pathway
-            ))
-            genes_str = ','.join(gene_symbols)
-            result['pathway'].append((pathway_id, pathway_name, genes_str))
-
-    return result
-
-
-# ---------------------------------------------------------------------------
-# GMT Caching and Versioning
-# ---------------------------------------------------------------------------
-
-def get_gmt_version() -> Dict[str, any]:
-    """Get GMT cache version information.
-
-    Returns:
-        Dict with version hash and timestamp.
-    """
-    if os.path.exists(GMT_VERSION_FILE):
-        try:
-            with open(GMT_VERSION_FILE, 'r') as f:
-                return json.load(f)
-        except (json.JSONDecodeError, IOError):
-            pass
-    return {'hash': '', 'timestamp': None, 'generated': None}
-
-
-def save_gmt_version(version_data: Dict[str, any]) -> None:
-    """Save GMT cache version information.
-
-    Args:
-        version_data: Dict with version hash and timestamp.
-    """
-    with open(GMT_VERSION_FILE, 'w') as f:
-        json.dump(version_data, f, indent=2)
-
-
-def get_gmt_for_genome(genome: str, force_regenerate: bool = False) -> Optional[Dict[str, Any]]:
-    """Get cached GMT data for a specific genome.
-
-    Args:
-        genome: Genome name.
-        force_regenerate: If True, regenerate even if cache exists.
-
-    Returns:
-        Dict with GO and KEGG GMT data, or None if not available.
-    """
-    # Check cache
-    cache_file = os.path.join(GMT_DIR, f'{genome}.json')
-    version = get_gmt_version()
-
-    if not force_regenerate and os.path.exists(cache_file):
-        try:
-            with open(cache_file, 'r') as f:
-                cache_data = json.load(f)
-            # Verify version is still valid
-            if cache_data.get('version_hash') == version.get('hash'):
-                return cache_data
-        except (json.JSONDecodeError, IOError):
-            pass
-
-    # Generate fresh data
-    from CottonOGD.server.annotations.go import generate_go_gmt
-    from CottonOGD.server.annotations.kegg import generate_kegg_gmt
-
-    go_data = generate_go_gmt(genome)
-    kegg_data = generate_kegg_gmt(genome)
-
-    cache_data = {
-        'go_bp': go_data.get('BP', []),
-        'go_mf': go_data.get('MF', []),
-        'go_cc': go_data.get('CC', []),
-        'kegg_pathway': kegg_data.get('pathway', []),
-        'kegg_ko': kegg_data.get('ko', []),
-        'genome': genome,
-        'generated_at': datetime.now().isoformat(),
-        'version_hash': version.get('hash', ''),
-    }
-
-    # Save to cache
+def _load_json(path, default=None):
     try:
-        with open(cache_file, 'w') as f:
-            json.dump(cache_data, f, indent=2)
-    except IOError:
-        pass
-
-    return cache_data
+        with open(path, encoding='utf-8') as fh:
+            return json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return default
 
 
-def list_available_genomes() -> List[str]:
-    """List genomes that have cached GMT data.
+@lru_cache(maxsize=1)
+def gmt_version() -> dict:
+    return _load_json(VERSION_FILE, {}) or {}
+
+
+@lru_cache(maxsize=1)
+def manifest() -> dict:
+    return _load_json(MANIFEST_FILE, {}) or {}
+
+
+@lru_cache(maxsize=1)
+def go_term_meta() -> dict:
+    """{go_id: {name, namespace}}"""
+    return _load_json(os.path.join(GO_DIR, 'go_terms.json'), {}) or {}
+
+
+@lru_cache(maxsize=1)
+def kegg_term_meta() -> dict:
+    """{ko_id: {name, full_name, pathway_id, category_id, category_name}}"""
+    return _load_json(os.path.join(KEGG_DIR, 'kegg_terms.json'), {}) or {}
+
+
+def _resolve_path(folder: str, genome: str) -> str:
+    """优先返回 gzip 版本，其次未压缩版本。"""
+    base = os.path.join(folder, f'{_safe_name(genome)}.gmt')
+    for candidate in (f'{base}.gz', base):
+        if os.path.exists(candidate):
+            return candidate
+    return base
+
+
+def go_gmt_path(genome: str) -> str:
+    return _resolve_path(GO_DIR, genome)
+
+
+def kegg_gmt_path(genome: str) -> str:
+    return _resolve_path(KEGG_DIR, genome)
+
+
+def genome_available(genome: str) -> dict:
+    """该基因组 GMT 是否就绪（供接口/排查使用）。"""
+    return {
+        'genome': genome,
+        'go': os.path.exists(go_gmt_path(genome)),
+        'kegg': os.path.exists(kegg_gmt_path(genome)),
+        'version': gmt_version().get('version', ''),
+    }
+
+
+def read_gmt(path: str) -> dict:
+    """读取标准 GMT：``Term\\tDescription\\tgene1\\tgene2...``。
 
     Returns:
-        List of genome names.
+        {term: {'name': description, 'genes': [gene, ...]}}
     """
-    genomes = []
-    if os.path.exists(GMT_DIR):
-        for fname in os.listdir(GMT_DIR):
-            if fname.endswith('.json') and fname != '.version.json':
-                genomes.append(fname.replace('.json', ''))
-    return sorted(genomes)
-
-
-# ---------------------------------------------------------------------------
-# GMT to Gene Sets Conversion (for gseapy)
-# ---------------------------------------------------------------------------
-
-def gmt_to_gene_sets(gmt_data: Dict[str, Any]) -> Dict[str, Set[str]]:
-    """Convert cached GMT data to gene sets dict for gseapy.
-
-    Args:
-        gmt_data: GMT data dict from get_gmt_for_genome().
-
-    Returns:
-        Dict mapping term ID to set of gene symbols.
-    """
-    gene_sets = {}
-
-    # GO terms
-    for namespace in ['BP', 'MF', 'CC']:
-        gmt_key = f'go_{namespace}'
-        if gmt_key in gmt_data:
-            for go_id, go_name, genes_str in gmt_data[gmt_key]:
-                if genes_str:
-                    gene_sets[go_id] = set(gene_str.split(',') for gene_str in [genes_str])[0]
-
-    # KEGG pathways
-    for gmt_key in ['kegg_pathway', 'kegg_ko']:
-        if gmt_key in gmt_data:
-            for ko_id, ko_name, genes_str in gmt_data[gmt_key]:
-                if genes_str:
-                    # Use KO ID or pathway ID as the key
-                    gene_sets[ko_id] = set(gene_str.split(','))
-
+    gene_sets: dict = {}
+    opener = gzip.open if path.endswith('.gz') else open
+    try:
+        with opener(path, 'rt', encoding='utf-8') as fh:
+            for line in fh:
+                line = line.rstrip('\n')
+                if not line or line.startswith('#'):
+                    continue
+                parts = line.split('\t')
+                if len(parts) < 2:
+                    continue
+                term, name = parts[0].strip(), parts[1].strip()
+                if not term:
+                    continue
+                genes = [g.strip() for g in parts[2:] if g.strip()]
+                if not genes:
+                    continue
+                gene_sets[term] = {'name': name, 'genes': genes}
+    except OSError as exc:
+        logger.warning('读取 GMT 失败 %s: %s', path, exc)
+        return {}
     return gene_sets
 
 
-def gmt_to_gene_sets_ranked(gmt_data: Dict[str, Any],
-                           ranked_genes: Dict[str, float]) -> Dict[str, Set[str]]:
-    """Convert GMT data and ranked genes to gene sets for GSEA.
+def _parse_namespaces(raw) -> set:
+    """把 'BP,MF' / ['bp'] 等归一为 {'BP','MF','CC'} 子集；空表示全部。"""
+    if not raw:
+        return set()
+    if isinstance(raw, str):
+        items = raw.replace(';', ',').split(',')
+    else:
+        items = raw
+    out = set()
+    for item in items:
+        key = str(item).strip().upper()
+        if key in SHORT_TO_NAMESPACE:
+            out.add(key)
+        elif str(item).strip().lower() in NAMESPACE_TO_SHORT:
+            out.add(NAMESPACE_TO_SHORT[str(item).strip().lower()])
+    return out
+
+
+def load_go_gene_sets(genome: str, namespaces=None):
+    """读取某基因组的 GO GMT。
 
     Args:
-        gmt_data: GMT data dict.
-        ranked_genes: Dict mapping gene symbol to ranking score (e.g., log2FC).
+        genome: 物种名。
+        namespaces: 'BP'/'MF'/'CC' 或它们的组合；空/None 表示三类一起。
 
     Returns:
-        Dict mapping term ID to set of gene symbols found in ranked list.
+        (gene_sets, meta)
+        gene_sets: {go_id: set(genes)}
+        meta:      {go_id: {name, namespace, go_type}}
     """
-    gene_sets = gmt_to_gene_sets(gmt_data)
+    path = go_gmt_path(genome)
+    if not os.path.exists(path):
+        logger.warning('GO GMT 不存在: %s（请先运行 build_enrichment_gmt.py）',
+                       path)
+        return {}, {}
 
-    # Filter to only genes that appear in the ranked list
-    filtered_sets = {}
-    for term_id, genes in gene_sets.items():
-        # Only keep genes that are in the ranked list
-        intersected = genes.intersection(set(ranked_genes.keys()))
-        if intersected:
-            filtered_sets[term_id] = intersected
+    wanted = _parse_namespaces(namespaces)
+    term_meta_all = go_term_meta()
+    raw = read_gmt(path)
 
-    return filtered_sets
+    gene_sets: dict = {}
+    meta: dict = {}
+    for go_id, item in raw.items():
+        info = term_meta_all.get(go_id, {})
+        namespace = info.get('namespace', '') or ''
+        short = NAMESPACE_TO_SHORT.get(namespace, '')
+        if wanted and short not in wanted:
+            continue
+        gene_sets[go_id] = set(item['genes'])
+        meta[go_id] = {
+            'name': info.get('name') or item['name'] or go_id,
+            'namespace': namespace,
+            'go_type': short or 'Unknown',
+        }
+    return gene_sets, meta
 
 
-# ---------------------------------------------------------------------------
-# Enrichment Result Processing
-# ---------------------------------------------------------------------------
+def load_kegg_gene_sets(genome: str):
+    """读取某基因组的 KEGG 通路 GMT。
 
-def process_gseapy_results(results_df, gene_sets: Dict[str, Set[str]]) -> List[Dict[str, any]]:
-    """Process gseapy results DataFrame into standardized output format.
+    Returns:
+        (gene_sets, meta)；gene_sets: {ko_id: set(genes)}，
+        meta: {ko_id: {name, full_name, pathway_id, category_id, category_name}}
+    """
+    path = kegg_gmt_path(genome)
+    if not os.path.exists(path):
+        logger.warning('KEGG GMT 不存在: %s（请先运行 build_enrichment_gmt.py）',
+                       path)
+        return {}, {}
+
+    term_meta_all = kegg_term_meta()
+    raw = read_gmt(path)
+    gene_sets: dict = {}
+    meta: dict = {}
+    for ko_id, item in raw.items():
+        info = term_meta_all.get(ko_id, {})
+        gene_sets[ko_id] = set(item['genes'])
+        meta[ko_id] = {
+            'name': info.get('name') or item['name'] or ko_id,
+            'full_name': info.get('full_name', ''),
+            'pathway_id': info.get('pathway_id', ''),
+            'category_id': info.get('category_id', ''),
+            'category_name': info.get('category_name', ''),
+        }
+    return gene_sets, meta
+
+
+def background_genes(gene_sets: dict) -> set:
+    """GMT 全部基因的并集（默认背景）。"""
+    genes: set = set()
+    for values in gene_sets.values():
+        genes.update(values)
+    return genes
+
+
+def process_gseapy_results(results_df, gene_sets=None) -> list:
+    """把 gseapy 结果 DataFrame 规整为统一字段。
+
+    兼容 ORA（``enrich``）与 GSEA（``prerank``）两种结果列。
 
     Args:
-        results_df: gseapy results DataFrame.
-        gene_sets: Original gene sets dict for gene lookup.
+        results_df: gseapy 结果 DataFrame。
+        gene_sets: 可选 {term: 基因集合}，用于给 GSEA 补全 gene_ratio 的
+            分母（GSEA 无 Overlap 列）。
 
     Returns:
-        List of enrichment result dicts with standardized fields.
+        [{term, p_value, adjusted_p_value, gene_ratio, gene_count,
+          genes, es, nes, fdr}, ...]（es/nes/fdr 仅 GSEA 存在）
     """
-    if results_df is None or results_df.empty:
+    if results_df is None or getattr(results_df, 'empty', True):
         return []
 
     results = []
     for _, row in results_df.iterrows():
-        term_id = str(row.get('Term', '')).strip()
-        if not term_id:
+        # ORA 用 Term；prerank 用 Term 或 Name
+        term = str(row.get('Term', '') or row.get('Name', '')).strip()
+        if not term:
             continue
 
-        # Get p-value and adjusted p-value
-        p_value = float(row.get('P-value', 1.0))
-        adj_p_value = float(row.get('Adjusted P-value', p_value))
+        p_value = row.get('P-value', row.get('NOM p-val', 1.0))
+        adj = row.get('Adjusted P-value', row.get('FDR q-val', p_value))
 
-        # Get overlap
-        overlap_str = str(row.get('Overlap', '0/0'))
-        overlap_genes = []
-        # Parse gene list from overlap string or Genes column
-        genes_col = str(row.get('Genes', '')).strip()
-        if genes_col:
-            overlap_genes = [g.strip() for g in genes_col.split(';') if g.strip()]
+        overlap = str(row.get('Overlap', '') or '')
+        genes_col = str(row.get('Genes', '') or row.get('Lead_genes', '') or '')
+        genes = [g.strip() for g in genes_col.replace(',', ';').split(';')
+                 if g.strip()]
 
-        # Get gene ratio
-        gene_ratio = overlap_str  # 'k/N' format
+        if overlap:
+            gene_ratio = overlap
+            try:
+                gene_count = int(overlap.split('/')[0])
+            except (ValueError, IndexError):
+                gene_count = len(genes)
+        else:
+            gene_count = len(genes)
+            denom = len(gene_sets.get(term, ())) if gene_sets else 0
+            gene_ratio = f'{gene_count}/{denom}'
 
-        # Get fold enrichment / rich factor
-        rich_factor = float(row.get('Odds Ratio', 0) or 0)
-        fold_enrichment = rich_factor
-
-        # Determine GO type or pathway category
-        go_type = ''
-        if term_id.startswith('GO:'):
-            go_type = term_id[3:]  # Remove GO: prefix
-
-        # Get description
-        description = term_id
-        # Try to get name from gene sets
-        if term_id in gene_sets:
-            # Could look up description, but we'll use the term ID
-            pass
-
-        result = {
-            'go_id' if term_id.startswith('GO:') else 'pathway_id': term_id,
-            'description': {
-                'name': description,
-                'definition': '',
-            },
+        item = {
+            'term': term,
+            'p_value': _to_float(p_value, 1.0),
+            'adjusted_p_value': _to_float(adj, 1.0),
             'gene_ratio': gene_ratio,
-            'bg_ratio': '',
-            'rich_factor': rich_factor,
-            'fold_enrichment': fold_enrichment,
-            'p_value': p_value,
-            'corrected_p_value': adj_p_value,
-            'gene_count': len(overlap_genes),
-            'genes': overlap_genes,
+            'gene_count': gene_count,
+            'genes': genes,
         }
-
-        # Add GSEA-specific fields if applicable
-        if 'NES' in row:
-            result['nes'] = float(row.get('NES', 0))
-        if 'ES' in row:
-            result['es'] = float(row.get('ES', 0))
-        if 'FDR' in row:
-            result['fdr'] = float(row.get('FDR', 1.0))
-
-        results.append(result)
-
+        if 'ES' in row and not _is_na(row.get('ES')):
+            item['es'] = _to_float(row.get('ES'), 0.0)
+        if 'NES' in row and not _is_na(row.get('NES')):
+            item['nes'] = _to_float(row.get('NES'), 0.0)
+        fdr = row.get('FDR q-val', row.get('FDR'))
+        if fdr is not None and not _is_na(fdr):
+            item['fdr'] = _to_float(fdr, 1.0)
+        results.append(item)
     return results
 
 
-# ---------------------------------------------------------------------------
-# Main exports
-# ---------------------------------------------------------------------------
+def _is_na(value) -> bool:
+    try:
+        return value != value  # NaN
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _to_float(value, default: float) -> float:
+    try:
+        if value is None or value == '':
+            return default
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
 
 __all__ = [
-    'generate_go_gmt',
-    'generate_kegg_gmt',
-    'get_gmt_for_genome',
-    'list_available_genomes',
-    'get_gmt_version',
-    'save_gmt_version',
-    'gmt_to_gene_sets',
-    'gmt_to_gene_sets_ranked',
+    'NAMESPACE_TO_SHORT',
+    'go_gmt_path',
+    'kegg_gmt_path',
+    'genome_available',
+    'gmt_version',
+    'manifest',
+    'read_gmt',
+    'load_go_gene_sets',
+    'load_kegg_gene_sets',
+    'background_genes',
     'process_gseapy_results',
 ]

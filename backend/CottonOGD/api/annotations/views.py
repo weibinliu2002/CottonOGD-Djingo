@@ -17,8 +17,12 @@ def _param(request, *names, default=''):
     source = request.query_params if request.method == 'GET' else request.data
     for name in names:
         value = source.get(name)
-        if value not in (None, ''):
-            return value
+        if value in (None, ''):
+            continue
+        # DRF JSON parser 会把列表原样解析；标量化会导致 split_ids 失效
+        if isinstance(value, (list, tuple)):
+            return ','.join(str(v).strip() for v in value if str(v).strip())
+        return value
     return default
 
 
@@ -40,11 +44,22 @@ def go_annotation(request):
 @api_view(['GET', 'POST'])
 @v1_api
 def go_enrichment(request):
-    """GO 富集。"""
+    """GO 富集（本地 GMT + gseapy）。
+
+    参数：``gene_id``（必填）、``genome``（必填）、``p_value_threshold``、
+    ``category``/``go_type``（BP/MF/CC，可逗号组合，默认三类一起）、
+    ``background``（自定义背景基因）、``method``（ora/gsea）、
+    ``rank_scores``（GSEA 排序分值，``gene:score,...`` 或 JSON dict）。
+    """
     gene_id, genome_id = _gene_inputs(request)
     return ok(go.enrichment(
         gene_id, genome_id,
         _param(request, 'p_value_threshold', default=None),
+        namespaces=_param(request, 'category', 'go_type', 'namespace',
+                          default=None),
+        background=_param(request, 'background', default=None),
+        method=_param(request, 'method', default='ora'),
+        rank_scores=_param(request, 'rank_scores', 'scores', default=None),
     ))
 
 
@@ -59,11 +74,20 @@ def kegg_annotation(request):
 @api_view(['GET', 'POST'])
 @v1_api
 def kegg_enrichment(request):
-    """KEGG 富集。"""
+    """KEGG 通路富集（本地 GMT + gseapy）。
+
+    参数：``gene_id``（必填）、``genome``（必填）、``p_value_threshold``、
+    ``background``（自定义背景基因）、``method``（ora/gsea）、
+    ``rank_scores``（GSEA 排序分值）。通路基因集 = 基因->通路直接关系 ∪
+    基因->KO->通路派生关系。
+    """
     gene_id, genome_id = _gene_inputs(request)
     return ok(kegg.enrichment(
         gene_id, genome_id,
         _param(request, 'p_value_threshold', default=None),
+        background=_param(request, 'background', default=None),
+        method=_param(request, 'method', default='ora'),
+        rank_scores=_param(request, 'rank_scores', 'scores', default=None),
     ))
 
 

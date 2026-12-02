@@ -46,14 +46,27 @@ body（POST）；下表的「参数」是业务参数，认证头不在其中。
 ## annotations
 
 四个端点同构，方法均为 GET/POST；`gene_id`/`gene_ids`（分隔串或数组）与
-`genome_id`/`genome` 必填，富集端点可选 `p_value_threshold`。
+`genome_id`/`genome` 必填。
+
+富集端点公共可选参数：`p_value_threshold`（默认 0.05）、`background`（自定义背景
+基因，逗号/空白分隔）、`method`（`ora` 默认 / `gsea`）、`rank_scores`（GSEA 排序
+分值，`"gene:score,..."` 或 JSON dict）。
+
+GO 富集额外支持 `category`/`go_type`/`namespace`（`BP`/`MF`/`CC`，可逗号组合；
+不传则三类一起）。富集使用本地 GMT（`data/annotation_db/enrichment/`），由
+`scripts/build_enrichment_gmt.py` 预生成，按基因组缓存，支持 254+ 物种。
+
+富集结果字段：`go_id`/`pathway_id`、`name`、`description`、`gene_ratio`、
+`p_value`、`corrected_p_value`、`gene_count`、`genes`；GSEA 另含 `es`/`nes`/`fdr`。
+KEGG 结果另含 `category_id`/`category_name`。返回体含 `genome`、`method`、
+`input_gene_count`、`background_gene_count`、`gmt_version`、`gmt_ready`。
 
 | 路径 | 说明 |
 |---|---|
 | `annotations/go/annotation/` | GO 注释 |
-| `annotations/go/enrichment/` | GO 富集 |
+| `annotations/go/enrichment/` | GO 富集（BP/MF/CC 可选，ORA/GSEA） |
 | `annotations/kegg/annotation/` | KEGG 注释 |
-| `annotations/kegg/enrichment/` | KEGG 富集 |
+| `annotations/kegg/enrichment/` | KEGG 通路富集（ORA/GSEA） |
 
 ## expression
 

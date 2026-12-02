@@ -10,7 +10,7 @@ _JB = config["modules"]["jbrowse"]
 
 
 def _track_inputs(wildcards):
-    """Only request annotation files that this run actually produces."""
+    """仅请求本次运行实际会产出的注释文件。"""
     items = []
     if _FA_CFG["enabled"] and _FA_CFG["eggnog"]:
         base = os.path.join(RESULTS_DIR, wildcards.species, "annotation", "eggnog")

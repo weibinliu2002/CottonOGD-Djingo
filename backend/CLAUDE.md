@@ -52,11 +52,13 @@ backend/
 │       └── build_genesets.py         # 构建基因集缓存
 ├── scripts/
 │   ├── import/                # 数据导入脚本
-│   │   ├── batch_import_uniprot.py
-│   │   ├── import_annotation_databases.py
-│   │   ├── import_eggnog.py
-│   │   ├── import_interproscan_databases.py
-│   │   └── uniprot_import_all.py
+│   │   ├── unified_annotation_import.py   # 统一导入 uniprot/interproscan/eggnog → gene_annotation_v2 + annotation_entry
+│   │   ├── import_functional_annotation.py # 按物种导入 eggNOG-mapper/InterProScan 结果（解析，不重跑）
+│   │   ├── extract_full_annotation_ids.py  # 提取三来源去重条目 → temp/annotation_index_ids/*.json
+│   │   ├── interproscan_member_names.py    # 成员库名称回填
+│   │   ├── online_fill_gaps.py             # EBI API 补全字典缺口
+│   │   ├── enrich_interpro_coords.py       # 存量 domain 行坐标/证据回填
+│   │   └── import_gwas.py / import_syri.py / import_pan_variants.py 等变异/共线导入
 │   ├── bulk_rna_seq_analysis.R  # 普通转录组差异分析（DESeq2，输入 count + 分组）
 │   ├── single_cell_analysis.py  # 单细胞转录组分析（scanpy 流程）
 │   ├── ppi_analysis.py          # PPI 网络（STRING API + trembl 序列映射）
@@ -112,10 +114,9 @@ python manage.py sync_genes                       # 增量同步
 python manage.py setup_meili_keys                 # 创建前端 API Key
 python manage.py build_genesets                   # 构建基因集缓存
 
-# 数据导入
-python scripts/import/batch_import_uniprot.py --seq-uniprot <path> --gene-mapping <path>
-python scripts/import/import_eggnog.py <eggnog_db>
-python scripts/import/import_interproscan_databases.py
+# 数据导入（统一写 gene_annotation_v2 + annotation_entry，描述由 SQLite 注释字典提供）
+python scripts/import/unified_annotation_import.py [--genome <物种名>]
+python scripts/import/import_functional_annotation.py --species <物种名> [--source eggnog|interproscan|all]
 
 # 一致性校验
 python scripts/verify_import.py --samples 200

@@ -394,7 +394,7 @@ erDiagram
 
 ### 5.1 成对 SV：syri.out → genome_synteny
 
-- 新 Python 导入脚本（替代现有 `Genome_Variation.R` 的 RMySQL 直灌），沿用 `backend/scripts/import/uniprot_import_all.py` 的 **TSV + `LOAD DATA LOCAL INFILE`** 快路径（settings 已开 `local_infile=True`）。
+- 新 Python 导入脚本（替代现有 `Genome_Variation.R` 的 RMySQL 直灌），沿用项目既有的 **TSV + `LOAD DATA LOCAL INFILE`** 快路径（settings 已开 `local_infile=True`；原参照脚本 `uniprot_import_all.py` 已随旧注释表下线删除，见 `scripts/import/unified_annotation_import.py`）。
 - 步骤：解析 `syri.out` 12 列 → 过滤 ShV（REF/ALT 为具体碱基的 SNP/短 Indel 行）→ 按 §1.2 打 `var_class` → 算 `sv_length`、长序列截断 → 落 TSV → LOAD DATA。
 - **幂等**：先 `INSERT/UPDATE genome_pair(status='running')` → `DELETE FROM genome_synteny WHERE genome_pair_id=?`（旧数据按 Ref/Query 双字段兼容删除）→ 导入 → 校验 → `status='verified'`。重跑一对不影响其他对。
 

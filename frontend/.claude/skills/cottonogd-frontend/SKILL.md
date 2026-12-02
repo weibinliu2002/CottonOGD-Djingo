@@ -45,10 +45,10 @@ description: CottonOGD/GossypiumOmics 棉花组学数据库前端（Vue 3 + Vite
 
 ## 构建与验证（重要）
 
-- **用 `npm run build-only` 验证构建，不要跑 `npm run build`**：`type-check`（vue-tsc）被 `src/views/test/tree.vue` 的存量 TS 错误阻塞（历史遗留，未修复前绕过）
+- **只检查，不进行 `npm run build-only` 构建**（当前阶段按用户要求）。涉及构建问题/交付时由用户决定。
+- **改代码后只做静态检查/必要的快速验证**（如语法、导入、类型提示处明显错误、i18n 键双语、curl 核对后端接口），不主动跑完整构建。
 - dev server：`npm run dev`，端口 5713；改了 `vite.config.js` 必须重启才生效
 - 代理目标从 `.env.local` 读（`DJANGO_TARGET` / `BLAST_TARGET`，默认内网 `172.28.226.114`）；`.env.local` 不进 git
-- 完整验证流程：`npm run build-only` 通过 → 起 dev server → 浏览器打开页面确认渲染（canvas 图表不进无障碍快照，需截图确认）→ 控制台无新增错误
 - 本机 7897 系统代理访问不了内网 IP，curl 测后端必须加 `--noproxy '*'`（浏览器走 vite 同源代理不受影响）
 
 ## 存量债务（改到相关文件时顺手处理，不主动大改）

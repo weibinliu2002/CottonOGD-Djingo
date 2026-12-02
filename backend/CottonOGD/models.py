@@ -265,83 +265,25 @@ class AnnotationSource(models.Model):
         return self.name
 
 
-class AnnotationDetail(models.Model):
-    """表2：注释详细信息表（通过 source_id 关联表1）"""
-    id = models.BigAutoField(primary_key=True)
-    source = models.ForeignKey(AnnotationSource, on_delete=models.CASCADE, related_name='details')
-    annotation_id = models.CharField(max_length=100)  # 如 UniProt ID, PFAM ID, GO ID 等
-    description = models.TextField(blank=True, null=True)
-    
-    # UniProt专用字段
-    protein_name = models.TextField(blank=True, null=True)  # 蛋白名称
-    gene_name = models.CharField(max_length=200, blank=True, null=True)  # 基因名
-    species = models.CharField(max_length=500, blank=True, null=True)  # 物种
-    ox = models.IntegerField(blank=True, null=True)  # OX号
-    pe = models.IntegerField(blank=True, null=True)  # PE号
-    sv = models.IntegerField(blank=True, null=True)  # SV号
-    full_header = models.TextField(blank=True, null=True)  # 完整header
-    
-    # Pfam/SMART等结构域数据库字段
-    accession = models.CharField(max_length=50, blank=True, null=True)  # 如 PF00001.20
-    pfam_type = models.CharField(max_length=20, blank=True, null=True)  # Family, Domain, Repeat等
-    clan = models.CharField(max_length=20, blank=True, null=True)  # 家族分类
-    model_length = models.IntegerField(blank=True, null=True)  # 模型长度
-    gathering_threshold = models.FloatField(blank=True, null=True)  # 聚集阈值
-    
-    # eggNOG字段
-    cog_category = models.CharField(max_length=50, blank=True, null=True)  # COG/KOG类别
-    cog_class = models.CharField(max_length=50, blank=True, null=True)  # 功能类别
-    eggnog_og = models.CharField(max_length=50, blank=True, null=True)  # eggNOG orthologous group
-    
-    other_info = models.JSONField(blank=True, null=True)  # 存储其他相关信息，如 evalue, score, interpro_match 等
-    
-    class Meta:
-        db_table = 'annotation_detail'
-        unique_together = [['source', 'annotation_id']]
-        indexes = [
-            models.Index(fields=['source', 'annotation_id']),
-            models.Index(fields=['gene_name']),
-            models.Index(fields=['species']),
-            models.Index(fields=['accession']),
-            models.Index(fields=['clan']),
-        ]
-    
-    def __str__(self):
-        return f"{self.source.name}:{self.annotation_id}"
-
-
-class gene_annotation(models.Model):
-    """表3：基因注释关联表（只存储关联关系，节省空间）"""
-    id = models.BigAutoField(primary_key=True)
-    id_id = models.ForeignKey(GeneMaster, on_delete=models.CASCADE, to_field='id',db_column='id_id', null=True)
-    genome = models.ForeignKey(Species_info, on_delete=models.CASCADE, to_field='id', null=True)
-    source = models.ForeignKey(AnnotationSource, on_delete=models.CASCADE, to_field='id', null=True)
-    annotation_detail = models.ForeignKey(AnnotationDetail, on_delete=models.CASCADE, null=True)
-    
-    class Meta:
-        db_table = 'gene_annotation'
-        indexes = [
-            models.Index(fields=['id_id']),
-            models.Index(fields=['source']),
-            models.Index(fields=['annotation_detail']),
-        ]
-    
-    def __str__(self):
-        return f"{self.id_id}:{self.source.name if self.source else 'None'}"
+# 旧注释表 AnnotationDetail / gene_annotation 已废弃：
+# 关联关系存 gene_annotation_v2（GeneAnnotation），条目存 annotation_entry
+# （AnnotationEntry），描述性字段由 SQLite 注释字典提供
+# （见 server/annotations/gene.py 与 server/annotations/dictionary.py）。
 
 class gene_go(models.Model):
     id = models.BigAutoField(primary_key=True)
     id_id = models.ForeignKey(GeneMaster, on_delete=models.CASCADE, to_field='id',db_column='id_id', null=True)
     #geneid_id=models.CharField(max_length=200,unique=False,default='0')
     #geneid = models.CharField(max_length=100, blank=True, null=True)
-    #genome = models.IntegerField(default='0') 
-    go_id = models.ForeignKey(
-        'GoTerm', 
-        on_delete=models.SET_NULL, 
-        to_field='id',
-        blank=True, 
+    #genome = models.IntegerField(default='0')
+    # 术语元数据已迁移到 SQLite 本体字典（scripts/build_ontology_dictionaries.py），
+    # go_term 表已删除；此处仅保留 GO ID 值本身（如 GO:0008150）
+    go_id = models.CharField(
+        max_length=20,
+        blank=True,
         null=True,
-        db_column='go_id'
+        db_column='go_id',
+        verbose_name='GO ID'
     )
     #go_description = models.CharField(max_length=100, blank=True, null=True)
     #go_type = models.CharField(max_length=100, blank=True, null=True)
@@ -358,23 +300,22 @@ class gene_kegg(models.Model):
     id_id = models.ForeignKey(GeneMaster, on_delete=models.CASCADE, to_field='id',db_column='id_id', null=True)
     #geneid_id=models.CharField(max_length=200,unique=False,default='0')
     #geneid = models.CharField(max_length=100, blank=True, null=True)
-    #genome = models.IntegerField(default='0') 
-    kegg_id = models.ForeignKey(
-        'KOTerm', 
-        on_delete=models.SET_NULL, 
-        to_field='ko_id',
-        blank=True, 
+    #genome = models.IntegerField(default='0')
+    # 术语元数据已迁移到 SQLite 本体字典；ko_term / metabolic_pathway 表已删除，
+    # 此处仅保留 KO ID（Kxxxxx）与通路 ID（5 位码）值本身
+    kegg_id = models.CharField(
+        max_length=10,
+        blank=True,
         null=True,
-        db_column='kegg_id'
+        db_column='kegg_id',
+        verbose_name='KO ID'
     )
-    pathway = models.ForeignKey(
-        'MetabolicPathway', 
-        on_delete=models.SET_NULL, 
-        to_field='pathway_id',
-        blank=True, 
+    pathway_id = models.CharField(
+        max_length=10,
+        blank=True,
         null=True,
         db_column='pathway_id',
-        verbose_name='KEGG通路'
+        verbose_name='通路ID'
     )
     #kegg_description = models.CharField(max_length=100, blank=True, null=True)
     #kegg_type = models.CharField(max_length=100, blank=True, null=True)
@@ -1154,6 +1095,57 @@ class FileRecord(models.Model):
         return f'{resolve_storage_root()}/{owner_id}/{relative_path or ""}'
 
 
-# eggNOG-mapper / InterProScan 功能注释不再单独建表：
-# 关系与证据（evalue/score/坐标）统一落 gene_annotation_v2 + annotation_entry，
-# 描述性字段由 SQLite 注释字典按 accession 提供（见 server/annotations/functional.py）。
+class AnnotationEntry(models.Model):
+    """去重条目表 annotation_entry（migration 0062 创建，现交由 Django Model 管理）。"""
+    id = models.BigAutoField(primary_key=True)
+    source = models.ForeignKey(
+        'AnnotationSource', on_delete=models.CASCADE, related_name='entries')
+    accession = models.CharField(max_length=200)
+    name = models.CharField(max_length=500, blank=True, null=True)
+    description = models.TextField(blank=True, null=True)
+    category = models.CharField(max_length=100, blank=True, null=True)
+    metadata = models.JSONField(blank=True, null=True)
+
+    class Meta:
+        db_table = 'annotation_entry'
+        indexes = [
+            models.Index(fields=['source', 'accession'],
+                         name='annotation__source__b26089_idx'),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=('source', 'accession'),
+                                    name='annotation_entry_source_accession'),
+        ]
+
+    def __str__(self):
+        return f"{self.source.name}:{self.accession}"
+
+
+class GeneAnnotation(models.Model):
+    """基因-条目关联表 gene_annotation_v2（migration 0062 创建，现交由 Django Model 管理）。"""
+    id = models.BigAutoField(primary_key=True)
+    gene_id = models.BigIntegerField(null=True)
+    annotation_entry_id = models.BigIntegerField(null=True)
+    annotation_run_id = models.CharField(max_length=200, blank=True, null=True)
+    evalue = models.FloatField(blank=True, null=True)
+    score = models.FloatField(blank=True, null=True)
+    hit_rank = models.IntegerField(blank=True, null=True)
+    extra = models.JSONField(blank=True, null=True)
+    source = models.ForeignKey(
+        'AnnotationSource', on_delete=models.CASCADE, null=True
+    )
+
+    class Meta:
+        db_table = 'gene_annotation_v2'
+        indexes = [
+            models.Index(fields=['gene_id'], name='gene_annota_gene_id_9f4539_idx'),
+            models.Index(fields=['annotation_entry_id'],
+                         name='gene_annota_annotat_e90534_idx'),
+        ]
+
+    def __str__(self):
+        return f"gene{self.gene_id or '?'} -> entry{self.annotation_entry_id or '?'}"
+
+
+# 兼容旧引用名（同一 model 的别名，不会重复注册）
+GeneAnnotationV2 = GeneAnnotation

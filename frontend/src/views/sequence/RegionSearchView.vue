@@ -193,8 +193,63 @@ const handleSubmit = async () => {
   showLoading?.()
   try {
     await store.searchByRegion(selectedGenome.value, region.value)
+    // 检索成功且有基因时，跳转 summary 页面展示基因列表
+    if (store.regionSearchResult?.genes?.length) {
+      await navigateToRegionSummary()
+    }
   } finally {
     hideLoading?.()
+  }
+}
+
+/**
+ * 区域检索成功后构建 summary 页所需数据并跳转：
+ * 1. 将区间内基因 ID 批量调 genes/lookup/（mode=summary）
+ * 2. 组装与 ID 检索相同的 navigation 数据（search_map + geneid_result + gene_info_result）
+ * 3. 跳转 idSearchSummary，复用其表格 + 序列展示逻辑
+ */
+const navigateToRegionSummary = async () => {
+  const regionResult = store.regionSearchResult
+  if (!regionResult?.genes?.length) return
+
+  const genomeId = regionResult.genome || selectedGenome.value
+  const requestId = `region_${Date.now()}`
+
+  try {
+    const params = {
+      gene_id: regionResult.genes.map((g) => g.geneid_id).join('\n'),
+      genome_id: genomeId,
+      // v1 统一入口：mode=summary 才返回 geneid_result 等旧字段
+      mode: 'summary',
+      request_id: requestId
+    }
+
+    const response = await httpInstance.post('/CottonOGD_api/api/v1/genes/lookup/', params) as any
+
+    if (response && response.geneid_result) {
+      const searchResults = {
+        geneid_result: typeof response.geneid_result === 'string' ? JSON.parse(response.geneid_result) : response.geneid_result,
+        gene_info_result: typeof response.gene_info_result === 'string' ? JSON.parse(response.gene_info_result) : response.gene_info_result,
+        search_map: typeof response.search_map === 'string' ? JSON.parse(response.search_map) : (response.search_map || {}),
+        gene_go_result: response.gene_go_result || [],
+        gene_kegg_result: response.gene_kegg_result || []
+      }
+
+      const dbIds = searchResults.search_map
+        ? Object.values(searchResults.search_map).map((item: any) => item.db_id).filter(Boolean)
+        : []
+
+      navigationStore.setNavigationData('geneSearch', {
+        results: searchResults,
+        dbIds: dbIds,
+        requestId: requestId
+      })
+
+      router.push({ name: 'idSearchSummary' })
+    }
+  } catch (e: any) {
+    console.error('Navigation to region summary failed:', e)
+    store.regionSearchError = e?.message || 'Navigation failed'
   }
 }
 

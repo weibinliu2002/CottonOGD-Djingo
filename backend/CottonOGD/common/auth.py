@@ -14,12 +14,9 @@ import functools
 import logging
 import secrets
 import uuid as uuid_lib
-import os
-import shutil
 from dataclasses import dataclass
 from typing import Literal
 
-from django.conf import settings
 from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
@@ -27,7 +24,7 @@ logger = logging.getLogger(__name__)
 SESSION_TOKEN_PREFIX = 'auth_token:'
 SESSION_TOKEN_TTL = 60 * 60 * 24 * 7  # 7 天（与旧 server/auth.py 一致）
 SESSION_COOKIE_NAME = 'auth_token'
-# 会话临时目录（热图等生成文件），与旧 UuidManager 语义一致
+# 会话 UUID->元数据映射（Redis 管理，不再在 temp 下创建 uuid 目录）
 SESSION_TEMP_PREFIX = 'uuid_session:'
 
 
@@ -72,19 +69,12 @@ def extract_token(request) -> str | None:
 # 会话临时文件槽（原 views/base.py UuidManager / _CacheSessionMap）
 # =============================================================================
 def session_add_entry(session_uuid: str, file_type: str, file_path: str) -> None:
-    """记录会话关联的生成文件；同类型旧文件先删除。"""
+    """记录会话关联的生成文件路径（仅由 Redis 管理，不再落盘到 temp 目录）。"""
     entry = cache.get(f'{SESSION_TEMP_PREFIX}{session_uuid}')
     if entry is None:
         entry = {}
-    old = entry.get(file_type)
-    if old and os.path.exists(old):
-        try:
-            os.remove(old)
-        except OSError:
-            logger.warning('failed to remove stale session file %s', old)
     entry[file_type] = file_path
-    cache.set(f'{SESSION_TEMP_PREFIX}{session_uuid}', entry,
-              60 * 60 * 24)
+    cache.set(f'{SESSION_TEMP_PREFIX}{session_uuid}', entry, 60 * 60 * 24)
 
 
 def session_get_files(session_uuid: str, default=None) -> dict:
@@ -93,23 +83,16 @@ def session_get_files(session_uuid: str, default=None) -> dict:
 
 
 def session_delete_entry(session_uuid: str) -> None:
-    """删除会话条目与临时目录。"""
+    """删除会话条目（仅 Redis 管理，不再维护 temp 目录）。"""
     cache.delete(f'{SESSION_TEMP_PREFIX}{session_uuid}')
-    session_path = os.path.join(settings.TEMP_DIR, session_uuid)
-    try:
-        if os.path.exists(session_path):
-            shutil.rmtree(session_path)
-    except OSError as exc:
-        logger.error('failed to delete session dir %s: %s', session_path, exc)
 
 
 def create_session() -> tuple[str, str]:
-    """创建匿名会话：生成 uuid、建临时目录、签发 token。返回 (uuid, token)。"""
+    """创建匿名会话：生成 uuid、仅由 Redis 管理映射、签发 token。返回 (uuid, token)。"""
     session_uuid = str(uuid_lib.uuid4())
     token = issue_session_token(session_uuid)
     cache.set(f'{SESSION_TEMP_PREFIX}{session_uuid}',
               {'uuid': session_uuid}, 60 * 60 * 24)
-    os.makedirs(os.path.join(settings.TEMP_DIR, session_uuid), exist_ok=True)
     return session_uuid, token
 
 

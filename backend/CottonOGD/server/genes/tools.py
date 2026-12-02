@@ -77,9 +77,9 @@ def get_gene_detail(
         'strand': gene_row['strand'] if gene_row else None,
         'transcripts': clip_items(transcripts, 10),
         'annotations': annotations,
-        'go': [{'go_id': row.get('go_id_id')}
+        'go': [{'go_id': row.get('go_id')}
                for row in clip_items(summary.get('gene_go_result', []), 30)],
-        'kegg': [{'ko_id': row.get('kegg_id_id')}
+        'kegg': [{'ko_id': row.get('kegg_id')}
                  for row in clip_items(summary.get('gene_kegg_result', []), 15)],
         'tf_family': family,
         'jbrowse_url': jbrowse_url,

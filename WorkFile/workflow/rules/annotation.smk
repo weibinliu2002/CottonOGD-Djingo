@@ -31,7 +31,7 @@ _ITAK_FILES = {
 
 
 def itak_result(wildcards, key):
-    """Resolved iTAK output for `key`: legacy file when reusable, else own output."""
+    """按 key 解析 iTAK 输出：可复用时取 legacy 文件，否则取本次运行产出。"""
     legacy = legacy_file("itak", wildcards.species, _ITAK_FILES[key], _ITAK_DIRS)
     if legacy:
         return legacy
@@ -40,7 +40,7 @@ def itak_result(wildcards, key):
 
 
 def uniprot_hits(wildcards):
-    """Resolved best_hits.m8: legacy file when reusable, else this run's output."""
+    """解析 best_hits.m8：可复用时取 legacy 文件，否则取本次运行产出。"""
     legacy = legacy_flat_file("uniprot", wildcards.species, _UNIPROT_LEGACY_PATTERNS)
     if legacy:
         return legacy
@@ -49,7 +49,7 @@ def uniprot_hits(wildcards):
 
 
 def annotation_proteins(wildcards):
-    """Protein FASTA used as query for all annotation tools."""
+    """所有注释工具共用的查询蛋白 FASTA。"""
     if _FA["use_longest_proteins"]:
         return os.path.join(RESULTS_DIR, wildcards.species, "longest", "pro_longest.fasta")
     return os.path.join(RESULTS_DIR, wildcards.species, "sequences", "pro.fa")
@@ -61,7 +61,7 @@ def annotation_proteins(wildcards):
 # `parse_eggnog` reads the legacy file directly. Configure under `reuse.eggnog`
 # in config.yaml; `reuse.exclude` forces a recompute for listed species.
 def eggnog_annotations(wildcards):
-    """Resolved *.emapper.annotations: legacy result when reusable, else own output."""
+    """解析 *.emapper.annotations：可复用时取 legacy 结果，否则取本次运行产出。"""
     legacy = legacy_file("eggnog", wildcards.species,
                          f"{wildcards.species}.emapper.annotations")
     if legacy:
