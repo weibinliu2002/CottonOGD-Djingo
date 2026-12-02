@@ -510,10 +510,10 @@ export default {
         }
         
         this.has_sequences = this.results.length > 0
-        this.scheduleSequencePreload()
-
         // 新搜索完成后清空序列缓存：避免上一次搜索的序列残留污染本次搜索
+        // 先 invalidation，再 scheduleSequencePreload 以确保新序列被缓存后再可能被清空
         this.geneSearchStore.invalidateSequenceCache()
+        this.scheduleSequencePreload()
       } catch (error) {
         console.error('鑾峰彇鏁版嵁澶辫触:', error)
         this.error = this.t('failed_to_fetch_data') + ': ' + (error.message || this.t('unknown_error'))
@@ -573,8 +573,10 @@ export default {
           // 濡傛灉 genomic 绫诲瀷鏈紦瀛橈紝鍒欑紦瀛?
           if (!this.geneSearchStore.sequenceCache[genomicCacheKey]) {
             let genomicSequence = this.t('sequence_not_found')
-            if (seqData.genome_seq && seqData.genome_seq.length > 0) {
-              genomicSequence = seqData.genome_seq[0].seq
+            // 批量接口按 db_id 返回所有基因的序列，必须匹配当前基因，否则所有基因都会拿到第一条
+            const genomeEntry = (seqData.genome_seq || []).find(item => String(item.db_id) === String(geneData.db_id))
+            if (genomeEntry) {
+              genomicSequence = genomeEntry.seq
               //console.log('鑾峰彇鍒板熀鍥犵粍搴忓垪锛岄暱搴?', genomicSequence.length)
             }
             //console.log('缂撳瓨鍩哄洜缁勫簭鍒?', genomicCacheKey, '搴忓垪闀垮害:', genomicSequence.length)
@@ -614,29 +616,36 @@ export default {
                     const mrnaSeq = seqData.mrna_seq.find(item =>
                       item.mrna_id === transcriptId
                     )
-                    sequence = mrnaSeq ? mrnaSeq.seq : seqData.mrna_seq[0].seq
+                    // 批量接口含全部基因的序列，回退时也必须限定当前 db_id，否则会串到别的基因
+                    const fallback = seqData.mrna_seq.find(item => String(item.db_id) === String(geneData.db_id))
+                    sequence = mrnaSeq ? mrnaSeq.seq : (fallback ? fallback.seq : '未找到序列')
                     //console.log('鑾峰彇鍒癿RNA搴忓垪锛岄暱搴?', sequence.length, 'transcriptId:', transcriptId, 'mrnaSeq:', mrnaSeq)
                   }
                   break
-                case 'upstream':
-                  if (seqData.upstream_seq && seqData.upstream_seq.length > 0) {
-                    sequence = seqData.upstream_seq[0].seq
-                    //console.log('鑾峰彇鍒颁笂娓稿簭鍒楋紝闀垮害:', sequence.length)
+                case 'upstream': {
+                  // 上下游按基因级别（db_id）匹配，取 [0] 会导致所有基因共用第一条
+                  const upEntry = (seqData.upstream_seq || []).find(item => String(item.db_id) === String(geneData.db_id))
+                  if (upEntry) {
+                    sequence = upEntry.seq
                   }
                   break
-                case 'downstream':
-                  if (seqData.downstream_seq && seqData.downstream_seq.length > 0) {
-                    sequence = seqData.downstream_seq[0].seq
-                    //console.log('鑾峰彇鍒颁笅娓稿簭鍒楋紝闀垮害:', sequence.length)
+                }
+                case 'downstream': {
+                  const downEntry = (seqData.downstream_seq || []).find(item => String(item.db_id) === String(geneData.db_id))
+                  if (downEntry) {
+                    sequence = downEntry.seq
                   }
                   break
+                }
                 case 'cdna':
                   if (seqData.cdna_seq && seqData.cdna_seq.length > 0) {
                     // 灏濊瘯鎵惧埌鍖归厤鐨勮浆褰曟湰
                     const cdnaSeq = seqData.cdna_seq.find(item =>
                       item.mrna_id === transcriptId
                     )
-                    sequence = cdnaSeq ? cdnaSeq.seq : seqData.cdna_seq[0].seq
+                    // 批量接口含全部基因的序列，回退时也必须限定当前 db_id，否则会串到别的基因
+                    const fallback = seqData.cdna_seq.find(item => String(item.db_id) === String(geneData.db_id))
+                    sequence = cdnaSeq ? cdnaSeq.seq : (fallback ? fallback.seq : '未找到序列')
                     //console.log('鑾峰彇鍒癱DNA搴忓垪锛岄暱搴?', sequence.length, 'transcriptId:', transcriptId)
                   }
                   break
@@ -646,7 +655,9 @@ export default {
                     const cdsSeq = seqData.cds_seq.find(item =>
                       item.mrna_id === transcriptId
                     )
-                    sequence = cdsSeq ? cdsSeq.seq : seqData.cds_seq[0].seq
+                    // 批量接口含全部基因的序列，回退时也必须限定当前 db_id，否则会串到别的基因
+                    const fallback = seqData.cds_seq.find(item => String(item.db_id) === String(geneData.db_id))
+                    sequence = cdsSeq ? cdsSeq.seq : (fallback ? fallback.seq : '未找到序列')
                     //console.log('鑾峰彇鍒癈DS搴忓垪锛岄暱搴?', sequence.length, 'transcriptId:', transcriptId)
                   }
                   break
@@ -656,7 +667,9 @@ export default {
                     const proteinSeq = seqData.protein_seq.find(item =>
                       item.mrna_id === transcriptId
                     )
-                    sequence = proteinSeq ? proteinSeq.seq : seqData.protein_seq[0].seq
+                    // 批量接口含全部基因的序列，回退时也必须限定当前 db_id，否则会串到别的基因
+                    const fallback = seqData.protein_seq.find(item => String(item.db_id) === String(geneData.db_id))
+                    sequence = proteinSeq ? proteinSeq.seq : (fallback ? fallback.seq : '未找到序列')
                     //console.log('鑾峰彇鍒拌泲鐧藉簭鍒楋紝闀垮害:', sequence.length, 'transcriptId:', transcriptId)
                   }
                   break
