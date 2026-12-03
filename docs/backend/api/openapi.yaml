@@ -733,6 +733,29 @@ paths:
       responses:
         '200':
           description: No response body
+  /CottonOGD_api/api/v1/conversion/example/:
+    get:
+      operationId: CottonOGD_api_api_v1_conversion_example_retrieve
+      description: GET|POST /v1/conversion/example/ — 源基因组真实示例基因与坐标（有 chain 时经映射校验）。
+      tags:
+      - CottonOGD_api
+      security:
+      - cookieAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: CottonOGD_api_api_v1_conversion_example_create
+      description: GET|POST /v1/conversion/example/ — 源基因组真实示例基因与坐标（有 chain 时经映射校验）。
+      tags:
+      - CottonOGD_api
+      security:
+      - cookieAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
   /CottonOGD_api/api/v1/expression/efp/:
     post:
       operationId: CottonOGD_api_api_v1_expression_efp_create

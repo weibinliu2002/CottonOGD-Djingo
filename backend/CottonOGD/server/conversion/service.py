@@ -580,6 +580,94 @@ def list_pairs():
     }
 
 
+def example_genes(source_genome, target_genome=None, *, min_match=None,
+                  min_map_ratio=None, limit=2):
+    """示例基因 + 真实坐标（供前端“加载示例”）。
+
+    直接查 genemaster 取源基因组中真实存在、带坐标的基因；若同时给了目标
+    基因组且 chain / liftOver 可用，再用同一套坐标映射筛出**确实能落到
+    目标基因上**的候选，保证示例输入可以直接转换出结果。
+    """
+    source_genome = str(source_genome or '').strip()
+    target_genome = str(target_genome or '').strip()
+    if not source_genome:
+        raise ValidationError('source_genome 必填')
+    try:
+        limit = max(1, min(int(limit or 2), 10))
+    except (TypeError, ValueError):
+        raise InvalidValueError('limit 必须是整数')
+
+    from django.db.models import Count
+
+    from CottonOGD.models import GeneMaster
+
+    base = GeneMaster.objects.filter(genome__name=source_genome,
+                                     chromosome__isnull=False)
+    # 取基因数最多的两条染色体取样：避免整表按染色体名排序时落到
+    # 叶绿体/线粒体等小 contig（如 NC_016668.1）上
+    chroms = [r['chromosome'] for r in (
+        base.exclude(chromosome='')
+        .values('chromosome').annotate(n=Count('id'))
+        .order_by('-n')[:2]
+    )]
+    rows = []
+    for chrom in chroms:
+        rows.extend(
+            base.filter(chromosome=chrom, geneid__isnull=False,
+                        start__isnull=False, end__isnull=False,
+                        start__gte=1)
+            .order_by('start')
+            .values_list('geneid', 'chromosome', 'start', 'end', 'strand')[:20]
+        )
+    rows = [r for r in rows if r[3] >= r[2]]
+    if not rows:
+        raise NotFoundError(f'{source_genome} 没有带坐标的基因，无法生成示例')
+
+    chain_path = (resolve_chain(source_genome, target_genome)
+                  if target_genome else None)
+    if chain_path and available_tools().get('liftover'):
+        try:
+            _, min_match, _ = parse_tool_params(
+                'liftover', min_match, min_map_ratio)
+            bed = [(chrom, start - 1, end, f'e{idx}')
+                   for idx, (_gid, chrom, start, end, _strand)
+                   in enumerate(rows)]
+            mapped = run_liftover(chain_path, bed, min_match)
+            picked = []
+            for idx, row in enumerate(rows):
+                intervals = mapped.get(f'e{idx}') or []
+                if not intervals:
+                    continue
+                hits, seen = [], set()
+                for iv in intervals:
+                    for gene in genes_in_region(target_genome, iv['chr'],
+                                                iv['start'], iv['end']):
+                        if gene['gene_id'] not in seen:
+                            seen.add(gene['gene_id'])
+                            hits.append(gene)
+                if filter_target_genes(hits, intervals):
+                    picked.append(row)
+                if len(picked) >= limit:
+                    break
+            if picked:
+                rows = picked
+        except Exception as exc:  # 校验失败不影响示例可用性
+            logger.warning('example_genes: 跳过映射校验: %s', exc)
+
+    return {
+        'source_genome': source_genome,
+        'target_genome': target_genome or None,
+        'genes': [{
+            'gene_id': geneid,
+            'chr': chrom,
+            'start': start,
+            'end': end,
+            'strand': _parse_strand(strand),
+            'region': f'{chrom}:{start}-{end}',
+        } for geneid, chrom, start, end, strand in rows[:limit]],
+    }
+
+
 def _parse_regions(regions):
     if isinstance(regions, str):
         try:
@@ -756,6 +844,9 @@ def convert_gene_ids(source_genome, target_genome, gene_ids, *, tool=None,
         logger.info(
             'convert_gene_ids: 三源证据不可用，回退纯坐标映射 %s -> %s',
             source_genome, target_genome)
+
+    # 0) 纯坐标映射需要 chain 文件
+    chain_path = require_chain(source_genome, target_genome)
 
     # 1) 源基因坐标
     source_info = {gene_id: gene_coords(source_genome, gene_id)

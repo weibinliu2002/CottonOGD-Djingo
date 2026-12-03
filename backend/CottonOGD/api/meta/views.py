@@ -22,6 +22,13 @@ def species(request):
     return ok({'species_info': service.list_species()})
 
 
+@api_view(['GET'])
+@v1_api
+def database_stats(request):
+    """GET /v1/meta/database-stats/ — 首页数据库统计（基因组/基因/家族数）。"""
+    return ok(service.database_stats())
+
+
 @api_view(['GET', 'POST'])
 @v1_api
 def families(request):

@@ -25,84 +25,64 @@ V1 = '/CottonOGD_api/api/v1'
 # 解析器测试
 # =============================================================================
 class EggnogParserTests(TestCase):
-    def test_parse_21_columns_and_normalize_empty(self):
+    def test_parse_keeps_only_required_fields(self):
         tab = '\t'
-        # 21 列：query, seed_ortholog, evalue, score, eggNOG_OGs, max_annot_lvl,
-        # COG_category, Description, Preferred_name, GOs, EC, KEGG_ko, KEGG_Pathway,
-        # KEGG_Module, KEGG_Reaction, KEGG_rclass, BRITE, KEGG_TC, CAZy, BiGG_Reaction, PFAMs
-        col1 = ['A_PROTEIN', '1.2.3.4', '1e-15', '8.5', 'OG000000',
-                '5.0', '', '', '', '', '', '', '', '', '', '', '', '', '',
-                '', '']
-        col2 = ['1.2.3.4'] + ['-'] * 20
-        data_rows = [tab.join(col1), tab.join(col2)]
-        header = '#' + tab.join(['query', 'seed_ortholog', 'evalue', 'score',
-                           'eggNOG_OGs', 'max_annot_lvl', 'COG_category',
-                           'Description', 'Preferred_name', 'GOs', 'EC',
-                           'KEGG_ko', 'KEGG_Pathway', 'KEGG_Module',
-                           'KEGG_Reaction', 'KEGG_rclass', 'BRITE',
-                           'KEGG_TC', 'CAZy', 'BiGG_Reaction', 'PFAMs'])
-        text = ('## emapper.annotations\n' +
-                header + '\n' + '\n'.join(data_rows) + '\n')
-        records = __import__('CottonOGD.server.annotations.functional',
-                             fromlist=['parse_emapper_annotations'])
-        parsed = records.parse_emapper_annotations(text)
-        self.assertEqual(len(parsed), 2)
-        first = parsed[0]
-        # 关键字段映射（解析层键与模型列一致，小写风格）
-        self.assertEqual(first['query'], 'A_PROTEIN')
-        self.assertEqual(first['seed_ortholog'], '1.2.3.4')
-        self.assertEqual(first['evalue'], 1e-15)
-        self.assertEqual(first['score'], 8.5)
-        self.assertEqual(first['eggnog_ogs'], 'OG000000')
-        self.assertEqual(first['max_annot_lvl'], '5.0')
-        self.assertEqual(first['cog_category'], None)  # 空值 -> None
-        self.assertEqual(first['description'], None)
-        self.assertEqual(first['preferred_name'], None)
-        # 空值/'-' 归一为 None（不显示为有效注释）
-        self.assertIsNone(first['gos'])
-        self.assertIsNone(first['ec'])
-        self.assertIsNone(first['kegg_ko'])
-        self.assertIsNone(first['kegg_pathway'])
-        self.assertIsNone(first['pfams'])
-        self.assertIsInstance(first['extra_lists'], dict)
-
-    def test_parse_multi_value_split_into_lists(self):
-        # 单行 21 列（含真实表头 '#query'）：multi 字段含逗号连接串
-        tab = '\t'
-        cols = ['B_PROTEIN', '1.2.3.4', '1e-10', '2.0', 'OG1', '1',
-                'COG_X', '-', '-', 'GO_A,GO_B', 'EC1,EC2',
-                'KOG1,KOG2,KOG3', 'KPG1,KPG2', 'M1,M2', 'R1',
-                'KRR1,KRR2', 'B1', 'KTC1', 'CAZY1', 'BB1', 'PFAM_A']
-        text = ('#query\tseed_ortholog\tevalue\tscore\teggNOG_OGs\n'
-                '#max_annot_lvl\tCOG_category\tDescription\tPreferred_name\n'
-                '#GOs\tEC\tKEGG_ko\tKEGG_Pathway\tKEGG_Module\tKEGG_Reaction\n'
-                '#KEGG_rclass\tBRITE\tKEGG_TC\tCAZy\tBiGG_Reaction\tPFAMs\n'
-                + tab.join(cols) + '\n')
+        # 21 列；仅前 9 列中的 7 个字段会被保留，其余列（GOs/EC/KEGG/PFAMs…）丢弃
+        cols = ['A_PROTEIN', '1.2.3.4', '1e-15', '8.5',
+                'OG000000@1|root,KOG0001@2|b', '35493|Streptophyta', 'I',
+                'Belongs to the CTL (choline transporter-like) family', '',
+                'GO_A,GO_B', 'EC1', 'KOG1', 'KPG1', 'M1', 'R1', 'RR1',
+                'B1', 'TC1', 'CAZY1', 'BB1', 'PFAM_A']
+        header = '#' + tab.join([
+            'query', 'seed_ortholog', 'evalue', 'score', 'eggNOG_OGs',
+            'max_annot_lvl', 'COG_category', 'Description', 'Preferred_name',
+            'GOs', 'EC', 'KEGG_ko', 'KEGG_Pathway', 'KEGG_Module',
+            'KEGG_Reaction', 'KEGG_rclass', 'BRITE', 'KEGG_TC', 'CAZy',
+            'BiGG_Reaction', 'PFAMs'])
+        text = ('## emapper.annotations\n' + header + '\n' +
+                tab.join(cols) + '\n')
         records = __import__('CottonOGD.server.annotations.functional',
                              fromlist=['parse_emapper_annotations'])
         parsed = records.parse_emapper_annotations(text)
         self.assertEqual(len(parsed), 1)
         first = parsed[0]
-        # 原始连接串保留
-        self.assertEqual(first['gos'], 'GO_A,GO_B')
-        self.assertEqual(first['kegg_ko'], 'KOG1,KOG2,KOG3')
-        # 多值拆分列表（键带 _list，与模型列命名一致）
-        self.assertEqual(first['gos_list'], ['GO_A', 'GO_B'])
-        self.assertEqual(first['ec_list'], ['EC1', 'EC2'])
-        self.assertEqual(first['kegg_ko_list'], ['KOG1', 'KOG2', 'KOG3'])
-        self.assertEqual(first['kegg_pathway_list'], ['KPG1', 'KPG2'])
-        self.assertEqual(first.get('extra_lists', {}).get('KEGG_Reaction_list'), ['R1'])
-        self.assertEqual(first['kegg_rclass_list'] if 'kegg_rclass_list' in first
-                         else first['extra_lists']['KEGG_rclass_list'], ['KRR1', 'KRR2'])
-        self.assertEqual(first['brite_list'] if 'brite_list' in first
-                         else first['extra_lists']['BRITE_list'], ['B1'])
-        self.assertEqual(first['kegg_tc_list'] if 'kegg_tc_list' in first
-                         else first['extra_lists']['KEGG_TC_list'], ['KTC1'])
-        self.assertEqual(first['cazy_list'], ['CAZY1'])
-        self.assertEqual(first['extra_lists']['BiGG_Reaction_list'] if 'BiGG_Reaction_list' in first['extra_lists'] else [], ['BB1'])
-        self.assertEqual(first['pfams_list'], ['PFAM_A'])
-        self.assertEqual(first['cog_category_list'], ['COG_X'])
-        # Description/Preferred_name 为 '-' -> None
+        # 仅 7 个必需字段（Description 保留空格/`-`；Preferred_name 空 -> None）
+        self.assertEqual(first, {
+            'query': 'A_PROTEIN',
+            'seed_ortholog': '1.2.3.4',
+            'eggnog_ogs': 'OG000000@1|root,KOG0001@2|b',
+            'max_annot_lvl': '35493|Streptophyta',
+            'cog_category': 'I',
+            'description': 'Belongs to the CTL (choline transporter-like) family',
+            'preferred_name': None,
+        })
+        # 其余列（evalue/score/GOs/EC/KEGG/PFAMs 及拆分列表）均已丢弃
+        for dropped in ('evalue', 'score', 'gos', 'ec', 'kegg_ko', 'pfams',
+                        'gos_list', 'extra_lists'):
+            self.assertNotIn(dropped, first)
+
+    def test_parse_description_with_space_and_dash(self):
+        # Description 含空格与 '-'，必须按 tab 分列而非按空格拆分；Preferred_name 保留
+        cols = ['B_PROTEIN', '1.2.3.4', '1e-10', '2.0', 'OG1@1|root', '1',
+                'COG_X', 'DNA-directed RNA polymerase - subunit beta', 'RPOB']
+        records = __import__('CottonOGD.server.annotations.functional',
+                             fromlist=['parse_emapper_annotations'])
+        first = records.parse_emapper_annotations('\t'.join(cols) + '\n')[0]
+        self.assertEqual(first['description'],
+                         'DNA-directed RNA polymerase - subunit beta')
+        self.assertEqual(first['preferred_name'], 'RPOB')
+        self.assertEqual(first['cog_category'], 'COG_X')
+
+    def test_parse_empty_tokens_normalize_to_none(self):
+        # 全为 '-' 的行：空值/占位统一为 None
+        cols = ['C_PROTEIN', '-', '-', '-', 'OG2@1|root', '-', '-', '-', '-']
+        records = __import__('CottonOGD.server.annotations.functional',
+                             fromlist=['parse_emapper_annotations'])
+        first = records.parse_emapper_annotations('\t'.join(cols) + '\n')[0]
+        self.assertEqual(first['query'], 'C_PROTEIN')
+        self.assertIsNone(first['seed_ortholog'])
+        self.assertIsNone(first['max_annot_lvl'])
+        self.assertIsNone(first['cog_category'])
         self.assertIsNone(first['description'])
         self.assertIsNone(first['preferred_name'])
 
@@ -210,16 +190,18 @@ from django.db import connection
 
 def _create_v2_tables():
     """测试库建 v2 关联表（非 Django 模型，需手动建）。annotation_source 由模型建表。"""
+    # 测试库可能是 SQLite 或 MySQL，自增主键语法不同，按后端选择。
+    autoinc = 'AUTO_INCREMENT' if connection.vendor == 'mysql' else 'AUTOINCREMENT'
     with connection.cursor() as c:
         c.execute(
             'CREATE TABLE IF NOT EXISTS annotation_entry ('
-            ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
+            f' id INTEGER PRIMARY KEY {autoinc},'
             ' accession VARCHAR(255) NOT NULL,'
             ' name TEXT, description TEXT, category TEXT, metadata TEXT,'
             ' source_id INTEGER NOT NULL)')
         c.execute(
             'CREATE TABLE IF NOT EXISTS gene_annotation_v2 ('
-            ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
+            f' id INTEGER PRIMARY KEY {autoinc},'
             ' gene_id INTEGER NOT NULL,'
             ' annotation_entry_id INTEGER NOT NULL,'
             ' annotation_run_id INTEGER,'
@@ -236,10 +218,14 @@ def _make_dict_index(tmp: str, sources: dict) -> None:
         conn.execute(
             'CREATE TABLE dictionary (id INTEGER PRIMARY KEY AUTOINCREMENT, '
             'accession TEXT, name TEXT, description TEXT, category TEXT, metadata TEXT)')
-        for acc, name, desc in rows:
+        for row in rows:
+            acc, name, desc = row[:3]
+            meta = row[3] if len(row) > 3 else None
+            if isinstance(meta, (dict, list)):
+                meta = json.dumps(meta, ensure_ascii=False)
             conn.execute(
                 'INSERT INTO dictionary(accession, name, description, category, metadata)'
-                ' VALUES (?,?,?,?,?)', (acc, name, desc, source, None))
+                ' VALUES (?,?,?,?,?)', (acc, name, desc, source, meta))
         conn.commit()
         conn.close()
     current = Path(tmp) / 'current'
@@ -281,14 +267,17 @@ class EggnogApiTests(TestCase):
         _create_v2_tables()
         self._tmp = tempfile.mkdtemp()
         _make_dict_index(self._tmp, {'eggnog': [
-            ('KOG0001', 'OG preferred name', 'OG description'),
+            ('KOG0001', 'OG preferred name', 'OG description', {
+                'max_annot_lvl': '35493|Streptophyta',
+                'COG_category': 'I',
+                'Preferred_name': 'OG preferred name',
+            }),
         ]})
         gene = _make_gene('GENE_A')
+        # 新导入的 slim extra：仅 query/seed_ortholog/eggNOG_OGs
         _set_v2('eggnog', gene.id, 'KOG0001', evalue=1e-15, score=8.5,
-                extra={'query': 'GENE_A.1', 'evalue': '1e-15',
-                       'eggNOG_OGs': 'KOG0001@1|root',
-                       'Description': 'OG description',
-                       'Preferred_name': 'OG preferred name'})
+                extra={'query': 'GENE_A.1', 'seed_ortholog': '1.2.3.4',
+                       'eggNOG_OGs': 'KOG0001@1|root'})
 
     def tearDown(self):
         os.environ.pop('ANNOTATION_INDEX_DIR', None)
@@ -306,6 +295,12 @@ class EggnogApiTests(TestCase):
         self.assertEqual(ann['accession'], 'KOG0001')
         self.assertEqual(ann['description'], 'OG description')
         self.assertEqual(ann['name'], 'OG preferred name')
+        self.assertEqual(ann['preferred_name'], 'OG preferred name')
+        self.assertEqual(ann['cog_category'], 'I')
+        self.assertEqual(ann['max_annot_lvl'], '35493|Streptophyta')
+        self.assertEqual(ann['seed_ortholog'], '1.2.3.4')
+        self.assertEqual(ann['eggnog_ogs'], 'KOG0001@1|root')
+        # evalue 仅对历史存量行兼容读取（新导入不再写入）
         self.assertAlmostEqual(ann['evalue'], 1e-15)
 
     def test_eggnog_by_gene_id(self):

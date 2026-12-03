@@ -421,12 +421,13 @@ def _confidence(support_count, available_count):
     return 'low'
 
 
-def _combine(gid, evidence, canonical, available_count):
-    """单基因的三源证据合成（交集优先）。
+def _combine(gid, evidence, canonical, available):
+    """单基因的三源证据合成（liftover 必选 + 交集优先）。
 
-    多个来源都命中时，只保留被**全部可用来源**共同支持的候选（交集）；
-    没有共同命中的才退回展示单来源候选（并集，按支持数排序）。
+    liftover 可用时，候选必须被 liftover 坐标映射命中，否则直接丢弃；
+    在此基础上，被 >=2 个来源共同命中的候选再取交集。
     """
+    available_count = len(available)
     support = {}
     for method in METHODS:
         for item in (evidence.get(method) or []):
@@ -436,6 +437,11 @@ def _combine(gid, evidence, canonical, available_count):
             rec['methods'].add(method)
             rec['raw'].setdefault(method, set()).add(raw)
             rec['meta'].setdefault(method, []).append(item)
+
+    # 硬性门槛：liftover 可用时，没有坐标映射支持的候选一律排除
+    if 'liftover' in available:
+        support = {key: support[key] for key in support
+                   if 'liftover' in support[key]['methods']}
 
     # 交集：被 >=2 个来源共同命中的候选（来源间互相印证；单个来源
     # 命中多个时取其并集与其它来源求交，只剩唯一共同候选即收敛为 1:1）
@@ -587,7 +593,6 @@ def gene_id_evidence(source_genome, target_genome, gene_ids, *,
         'low': 0,
         'none': 0,
     }
-    available_count = len(available)
     for gid in gene_ids:
         rec = inputs[gid]
         if not rec['geneid']:
@@ -598,7 +603,7 @@ def gene_id_evidence(source_genome, target_genome, gene_ids, *,
                 'jcvi': (evidence.get('jcvi', {}).get(gid) or {}).get('candidates', []),
                 'orthofinder': (evidence.get('orthofinder', {}).get(gid) or {}).get('candidates', []),
             }
-            result = _combine(gid, merged, canonical, available_count)
+            result = _combine(gid, merged, canonical, available)
             result['source_gene'] = {
                 'geneid': rec['geneid'],
                 'transcripts_used': rec['transcripts'][:3],

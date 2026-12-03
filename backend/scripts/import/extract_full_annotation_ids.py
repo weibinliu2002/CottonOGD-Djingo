@@ -140,81 +140,72 @@ def extract_interproscan():
 
 
 def extract_eggnog():
-    """从 eggnog.emapper.annotations 提取全量去重 eggnog 条目（accession=OG id），
-    name/description 缺失时从 eggnog.db 的 og.description 补全（emapper 结果中为 '-' 时）。
-    新增：从 prots 表统计每个 OG 中出现次数最多的物种层级（如 35493|Streptophyta）
-    和最常见的 KEGG KO 编号，放入 metadata['extra'] 供前端展示。"""
-    path = '/data/web/CottonOGD/OGD/backend/data/annotation_db/eggnog/eggnog.emapper.annotations'
-    # 预加载 eggnog.db 的 {accession: description}（emapper 描述为空时用，仅取非空）
-    db_desc = {}
-    db_species_counter = defaultdict(Counter)  # og_id -> {species: count}
-    db_ko_counter = defaultdict(Counter)      # og_id -> {ko: count}
-    if os.path.exists(EGGNOG_DB):
-        try:
-            conn = sqlite3.connect(f'file:{EGGNOG_DB}?mode=ro', uri=True)
-            # 同时从 og 表获取 description，从 prots 表统计物种和 KO
-            # 获取 og 表 description
-            for row in conn.execute('SELECT og, description FROM og'):
-                acc = row[0]
-                desc = row[1]
-                # key 用去 @ 前缀的代码（与字典 accession 口径一致，字典 accession=OG id 去@）
-                code = acc.split('@')[0] if '@' in acc else acc
-                if desc and desc.strip() not in ('-', 'None', ''):
-                    db_desc[code] = desc.strip()
-            # 关键：从 prots 表统计每个 OG 的物种和 KO
-            # prots 表字段：ogs (如 '1MUVI@1224,2KUE1@206389,COG3039@1')
-            # pname (如 '35493|Streptophyta')
-            # kegg_ko (如 'ko:K09391')
-            # 注意 prots 表可能很大，只做统计降级处理
-            try:
-                cursor = conn.execute('SELECT ogs, pname, kegg_ko FROM prots')
-                rowcount = 0
-                batch_size = 5000
-                rows = cursor.fetchmany(batch_size)
-                while rows:
-                    for ogs, pname, kegg_ko in rows:
-                        if not ogs:
-                            continue
-                        # 解析 ogs：以 @ 分隔多个 OG id（如 '1MUVI@1224,2KUE1@206389,COG3039@1'）
-                        # 每个 OG id 后面可能有多个 accession，以逗号分隔
-                        og_ids = ogs.split('@')
-                        for og_part in og_ids:
-                            og_id = og_part.split(',')[0].strip() if ',' in og_part else og_part.strip()
-                            if not og_id:
-                                continue
-                            code = og_id.split('@')[0] if '@' in og_id else og_id
-                            # 统计物种：pname 格式如 '35493|Streptophyta' 或多个以逗号分隔
-                            if pname:
-                                for sp in pname.split(','):
-                                    sp = sp.strip()
-                                    if '|' in sp:
-                                        sp_name = sp.split('|')[1].strip() if '|' in sp else sp.strip()
-                                        if sp_name and sp_name not in ('Viridiplantae', 'Eukaryota', 'Streptophyta'):
-                                            db_species_counter[code][sp_name] += 1
-                                    else:
-                                        # 纯名称情况
-                                        if sp and sp not in ('Viridiplantae', 'Eukaryota', 'Streptophyta'):
-                                            db_species_counter[code][sp] += 1
-                            # 统计 KO
-                            if kegg_ko:
-                                m = re.search(r'ko:([A-Z0-9]+)', kegg_ko)
-                                if m:
-                                    ko = m.group(1)
-                                    db_ko_counter[code][ko] += 1
-                    rowcount += len(rows)
-                    if rowcount % 100000 == 0:
-                        print(f'  eggnog: prots 统计进度 {rowcount}')
-                    rows = cursor.fetchmany(batch_size)
-            except Exception as e2:
-                print(f'  eggnog: prots 统计降级（{type(e2).__name__}: {e2})，仅使用 og 表描述')
-            finally:
-                conn.close()
-        except Exception as exc:  # noqa: BLE001 - 补全失败降级，不阻断主提取
-            print(f'  eggnog: eggnog.db 加载失败（补全降级），{exc}')
-            conn.close() if 'conn' in dir() else None
-    else:
-        print(f'  eggnog: eggnog.db 不存在，跳过 prots 统计')
+    """从 eggnog.emapper.annotations 提取「按 OG 去重」的字典条目。
 
+    accession = 去 `@tax` 后缀的 OG id（eggNOG_OGs 中逗号分隔的每个 OG）；
+    同一 OG 仅保留一条。emapper 的 Description / COG_category / Preferred_name /
+    max_annot_lvl 按 query 给出，不同 query 可能不一致，这里取非空众数作为代表。
+    seed_ortholog / eggNOG_OGs 属 per-query 信息，不入字典（由 v2.extra 存储）。
+    """
+    path = ('/data/web/CottonOGD/OGD/backend/data/annotation_db/eggnog/'
+            'eggnog.emapper.annotations')
+
+    def _clean(value):
+        text = (value or '').strip()
+        return '' if text in ('', '-', 'nan', 'NaN') else text
+
+    fields = ('description', 'COG_category', 'Preferred_name', 'max_annot_lvl')
+    # og_id -> {字段: Counter(值 -> 出现次数)}
+    agg = {}
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            if not line or line.startswith('#'):
+                continue  # 文件头注释 + #query 表头
+            row = line.rstrip('\n').split('\t')
+            if len(row) < 9 or row[0].strip().lstrip('#') == 'query':
+                continue
+            og_raw = _clean(row[4])
+            if not og_raw:
+                continue
+            values = {
+                'max_annot_lvl': _clean(row[5]),
+                'COG_category': _clean(row[6]),
+                'description': _clean(row[7]),
+                'Preferred_name': _clean(row[8]),
+            }
+            for og_full in og_raw.split(','):
+                og_id = og_full.strip().split('@')[0].strip()
+                if not og_id:
+                    continue
+                slot = agg.get(og_id)
+                if slot is None:
+                    slot = agg[og_id] = {k: Counter() for k in fields}
+                for k in fields:
+                    if values[k]:
+                        slot[k][values[k]] += 1
+
+    details = []
+    for og_id, slot in agg.items():
+        def top(k):
+            counter = slot[k]
+            return counter.most_common(1)[0][0] if counter else ''
+
+        description = top('description')
+        preferred = top('Preferred_name')
+        metadata = {
+            k: top(k) for k in ('max_annot_lvl', 'COG_category', 'Preferred_name')
+        }
+        metadata = {k: v for k, v in metadata.items() if v}
+        details.append({
+            'accession': og_id,
+            'name': preferred or description,
+            'description': description,
+            'category': 'eggnog',
+            'metadata': metadata,
+        })
+    print(f'  eggnog: {len(details)} 条去重 OG 条目（按 OG id 合并）')
+    return {'source': 'eggnog', 'type': 'og_id',
+            'total': len(details), 'details': details}
 
 EXTRACTORS = {
     'uniprot': extract_uniprot,

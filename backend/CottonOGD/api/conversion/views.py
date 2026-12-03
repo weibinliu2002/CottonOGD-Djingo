@@ -24,6 +24,21 @@ def pairs(request):
 
 @api_view(['GET', 'POST'])
 @v1_api
+def example(request):
+    """GET|POST /v1/conversion/example/ — 源基因组真实示例基因与坐标。"""
+    data = _data(request)
+    source, target = _genomes(data)
+    return ok(service.example_genes(
+        source or data.get('genome') or data.get('genome_id'),
+        target,
+        min_match=data.get('min_match'),
+        min_map_ratio=data.get('min_map_ratio'),
+        limit=data.get('limit') or 2,
+    ))
+
+
+@api_view(['GET', 'POST'])
+@v1_api
 def coordinate(request):
     """GET|POST /v1/conversion/coordinate/ — 区间坐标转换（支持批量）。"""
     data = _data(request)

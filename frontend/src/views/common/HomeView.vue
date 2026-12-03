@@ -19,6 +19,7 @@ import {
 } from '@/utils/meiliSearchApi'
 import { useGenomeStore } from '@/stores/modules/genome'
 import { getOrthofinderStatistics } from '@/api/index'
+import { apiGet } from '@/utils/api'
 import ModuleCard from '@/components/home/ModuleCard.vue'
 import NewsBox from '@/components/home/NewsBox.vue'
 
@@ -40,13 +41,15 @@ const genomeCount = ref('...')
 const geneCount = ref('...')
 const orthogroupCount = ref('...')
 const speciesCount = ref('...')
+const familyCount = ref('...')
+const familyGeneCount = ref('...')
 
 onMounted(() => {
   genomeStore.fetchGenomes()
   loadDatabaseStats()
 })
 
-/** 从统计接口原始 [[key, value], ...] 解析为键值表（接口同时兼容包裹结构） */
+/** 首页模块入口（对应现有 genome / expression / synteny / enrichment / homology / TF 模块） */
 function parseOverallKv(res: Record<string, any> | null | undefined): Record<string, string> {
   const raw = res?.raw ?? res?.data?.raw
   if (Array.isArray(raw)) {
@@ -69,27 +72,43 @@ function formatCount(v: string | undefined, fallback: string): string {
   return Number.isFinite(n) ? n.toLocaleString() : v
 }
 
-/** 从 Orthogenerator Statistics（总体）加载关键统计值，供首页统计条展示 */
+/** 从 Orthogenerator Statistics（总体）或 meta/database-stats 加载关键统计值 */
 let statsLoading = false
 async function loadDatabaseStats() {
   if (statsLoading) return
   statsLoading = true
   try {
-    const res = await getOrthofinderStatistics({ type: 'overall' })
-    const kv = parseOverallKv(res)
-    const species = kv['Number of species']
-    speciesCount.value = formatCount(species, String(genomeStore.speciesData.length || 0))
-    genomeCount.value = formatCount(species, String(genomeStore.speciesData.length || 0))
-    geneCount.value = formatCount(kv['Number of genes'], '...')
-    orthogroupCount.value = formatCount(kv['Number of orthogroups'], '...')
+    // 并行拉取两接口：Orthogenerator overall + meta 统计条
+    const [overallRes, metaRes] = await Promise.all([
+      getOrthofinderStatistics({ type: 'overall' }),
+      apiGet<{ genome_count?: string; family_count?: string; gene_count?: string; family_gene_count?: string }>(
+        '/CottonOGD_api/api/v1/meta/database-stats/'
+      )
+    ])
+    const overallKv = parseOverallKv(overallRes)
+    speciesCount.value = formatCount(overallKv['Number of species'],
+                                    String(genomeStore.speciesData.length || 0))
+    genomeCount.value = formatCount(overallKv['Number of species'],
+                                    String(genomeStore.speciesData.length || 0))
+    geneCount.value = formatCount(overallKv['Number of genes'], '...')
+    orthogroupCount.value = formatCount(overallKv['Number of orthogroups'], '...')
+    // meta/database-stats 可能更可靠（避免 GeneMaster.count 17s+），优先使用
+    // apiGet 返回已解包的业务 data
+    const meta = metaRes?.data ?? metaRes
+    if (meta?.gene_count !== undefined) geneCount.value = formatCount(String(meta.gene_count), geneCount.value)
+    if (meta?.genome_count !== undefined) genomeCount.value = formatCount(String(meta.genome_count), genomeCount.value)
+    if (meta?.family_count !== undefined) familyCount.value = formatCount(String(meta.family_count), '...')
+    if (meta?.family_gene_count !== undefined) familyGeneCount.value = formatCount(String(meta.family_gene_count), '...')
   } catch (e) {
     console.warn('Failed to load database statistics:', e)
-    // 回退：用基因组 store 的本地数据兜底
+    // 退回到原有的回 fallback（仅 covered 字段不受影响）
     const local = String(genomeStore.speciesData.length || 0)
     genomeCount.value = local
     speciesCount.value = local
     geneCount.value = '...'
     orthogroupCount.value = '...'
+    familyCount.value = '...'
+    familyGeneCount.value = '...'
   } finally {
     statsLoading = false
   }
@@ -559,6 +578,20 @@ const fillExample = (example: string) => {
             <div class="stats-strip__text">
               <span class="stats-strip__value">{{ speciesCount }}</span>
               <span class="stats-strip__label">{{ t('home_species_count') }}</span>
+            </div>
+          </div>
+          <div class="stats-strip__item">
+            <i class="fas fa-folder-tree"></i>
+            <div class="stats-strip__text">
+              <span class="stats-strip__value">{{ familyCount }}</span>
+              <span class="stats-strip__label">{{ t('home_family_count') }}</span>
+            </div>
+          </div>
+          <div class="stats-strip__item">
+            <i class="fas fa-dna"></i>
+            <div class="stats-strip__text">
+              <span class="stats-strip__value">{{ familyGeneCount }}</span>
+              <span class="stats-strip__label">{{ t('home_family_gene_count') }}</span>
             </div>
           </div>
         </div>

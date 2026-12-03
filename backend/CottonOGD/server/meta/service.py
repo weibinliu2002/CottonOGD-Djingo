@@ -64,7 +64,36 @@ def family_info(selected_genome: str = '', tf_class: str = '') -> dict:
     }
 
 
-def require_species(name: str) -> Species_info:
+DATABASE_STATS_CACHE_KEY = 'meta:database_stats'
+DATABASE_STATS_CACHE_TTL = 600  # 10 分钟：首页统计条，避免每次现算大表
+
+
+def database_stats() -> dict:
+    """首页数据库统计条数据（基因组数 / 注释基因数 / 基因家族数）。
+
+    基因家族数 = Family.TF_name 去重数（约 0.7s）；基因组数走 Species_info
+    计数；注释基因数直接复用 OrthoFinder overall 统计的 "Number of genes"
+    （GeneMaster.count 实测 17s+，不可现算）。整体走 Django cache 短缓存。
+    """
+    from django.core.cache import cache
+
+    stats = cache.get(DATABASE_STATS_CACHE_KEY)
+    if stats is not None:
+        return stats
+
+    stats = {
+        'genome_count': Species_info.objects.count(),
+        'family_count': Family.objects.values('TF_name').distinct().count(),
+        'family_gene_count': Family.objects.count(),
+    }
+    try:
+        kv = (ofs.statistics_overall() or {}).get('kv') or {}
+        if kv.get('Number of genes') is not None:
+            stats['gene_count'] = str(kv['Number of genes'])
+    except ofs.OrthoFinderDataError:
+        pass  # 统计文件缺失时前端沿用已有回退展示
+    cache.set(DATABASE_STATS_CACHE_KEY, stats, DATABASE_STATS_CACHE_TTL)
+    return stats
     """按名称取物种，不存在抛 40401。"""
     if not (name or '').strip():
         raise InvalidValueError('genome name is required')

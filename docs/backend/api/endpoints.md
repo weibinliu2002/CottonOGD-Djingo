@@ -148,6 +148,7 @@ KEGG 结果另含 `category_id`/`category_name`。返回体含 `genome`、`metho
 | 方法 | 路径 | 认证 | 参数 |
 |---|---|---|---|
 | GET | `conversion/pairs/` | 公开 | — |
+| GET/POST | `conversion/example/` | 公开 | `source_genome`/`source`、`target_genome`/`target`（可选）、`limit`；返回源基因组真实基因与坐标（有 chain 时经映射校验） |
 | GET/POST | `conversion/coordinate/` | 公开 | `source_genome`/`source`、`target_genome`/`target`、`regions`、`tool`、`min_match`、`min_map_ratio` |
 | GET/POST | `conversion/gene-ids/` | 公开 | 同上，改用 `gene_ids`/`gene_id` |
 | GET/POST | `conversion/gene-ids/evidence/` | 公开 | 同上 + `methods`/`method` |

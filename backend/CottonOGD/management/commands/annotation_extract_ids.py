@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
@@ -119,12 +120,16 @@ def _extract_interproscan_full() -> dict:
 
 
 def _extract_eggnog() -> dict:
-    """从 eggNOG emapper 实际命中结果提取去重注释（OG ID 为 accession）。
+    """从 eggNOG emapper 实际命中结果提取「按 OG 去重」的字典条目。
 
-    源文件（emapper.annotations，列：query/seed_ortholog/evalue/score/
-    eggNOG_OGs/Description ...）路径通过环境变量
-    ANNOTATION_EGGNOG_ANNOTATIONS 指定；未设置时跳过（eggNOG 字典可由全量
-    结果文件统一构建后传入）。只读结果文件，不修改原始注释数据。
+    源文件 emapper.annotations（tab 分隔）路径通过环境变量
+    ANNOTATION_EGGNOG_ANNOTATIONS 指定；只读结果文件，不修改原始数据。
+
+    去重口径：accession = 去 `@tax` 后缀的 OG id（eggNOG_OGs 中逗号分隔的每个
+    OG），同一 OG 仅保留一条。emapper 的 Description / COG_category /
+    Preferred_name / max_annot_lvl 是「按 query」给出的，同一 OG 在不同 query
+    上可能不一致，这里按出现次数取众数（仅统计非空值）作为该 OG 的代表值。
+    seed_ortholog / eggNOG_OGs 属 per-query 信息，不入字典（由 v2.extra 存储）。
     """
     path = os.environ.get('ANNOTATION_EGGNOG_ANNOTATIONS')
     if not path:
@@ -134,47 +139,62 @@ def _extract_eggnog() -> dict:
         )
     if not os.path.exists(path):
         raise FileNotFoundError(f'eggNOG emapper 结果文件不存在: {path}')
-    details = []
-    seen = set()
-    total = 0
+
+    def _clean(value: str) -> str:
+        text = (value or '').strip()
+        return '' if text in ('', '-', 'nan', 'NaN') else text
+
+    fields = ('description', 'COG_category', 'Preferred_name', 'max_annot_lvl')
+    # og_id -> {字段: Counter(值 -> 出现次数)}
+    agg: dict[str, dict[str, Counter]] = {}
     with open(path, encoding='utf-8', errors='replace') as fh:
-        header = fh.readline()
         for line in fh:
-            line = line.rstrip('\n')
-            if not line or line.startswith('##'):
+            if not line or line.startswith('#'):
+                continue  # 文件头注释 + #query 表头
+            row = line.rstrip('\n').split('\t')
+            if len(row) < 9 or row[0].strip().lstrip('#') == 'query':
                 continue
-            row = line.split('\t')
-            if len(row) < 8:
+            og_raw = _clean(row[4])
+            if not og_raw:
                 continue
-            if row[0].lstrip() in ('#query', 'query'):
-                continue
-            query = row[0]
-            seed_ortholog = row[1]
-            evalue = row[2] if row[2] and row[2] != '-' else ''
-            score = row[3] if row[3] and row[3] != '-' else ''
-            og = row[4]
-            og_id = og.split('@')[0] if og and '@' in og else og or ''
-            description = row[7] if len(row) > 7 and row[7] and row[7] != '-' else ''
-            if not og_id:
-                continue
-            key = (og_id, query)
-            if key in seen:
-                continue
-            seen.add(key)
-            details.append({
-                'accession': og_id,
-                'name': description,
-                'description': description,
-                'category': 'eggnog',
-                'metadata': {
-                    'query': query,
-                    'seed_ortholog': seed_ortholog,
-                    'eggNOG_OGs': og,
-                    'evalue': evalue,
-                    'score': score,
-                },
-            })
-            total += 1
+            values = {
+                'max_annot_lvl': _clean(row[5]),
+                'COG_category': _clean(row[6]),
+                'description': _clean(row[7]),
+                'Preferred_name': _clean(row[8]),
+            }
+            for og_full in og_raw.split(','):
+                og_id = og_full.strip().split('@')[0].strip()
+                if not og_id:
+                    continue
+                slot = agg.get(og_id)
+                if slot is None:
+                    slot = agg[og_id] = {f: Counter() for f in fields}
+                for f in fields:
+                    if values[f]:
+                        slot[f][values[f]] += 1
+
+    details = []
+    for og_id, slot in agg.items():
+        def top(field: str) -> str:
+            counter = slot[field]
+            return counter.most_common(1)[0][0] if counter else ''
+
+        description = top('description')
+        preferred = top('Preferred_name')
+        metadata = {
+            'max_annot_lvl': top('max_annot_lvl'),
+            'COG_category': top('COG_category'),
+            'Preferred_name': preferred,
+        }
+        metadata = {k: v for k, v in metadata.items() if v}
+        details.append({
+            'accession': og_id,
+            'name': preferred or description,
+            'description': description,
+            'category': 'eggnog',
+            'metadata': metadata,
+        })
     return {
         'source': 'eggnog',
         'type': 'og_id',

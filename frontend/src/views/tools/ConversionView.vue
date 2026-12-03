@@ -68,7 +68,13 @@
                 :placeholder="t('conversion_coord_placeholder')"
               />
               <div class="input-hint">{{ t('conversion_coord_hint') }}</div>
-              <el-button size="small" class="mt-2" @click="loadRegionExample">
+              <el-button
+                size="small"
+                class="mt-2"
+                :loading="exampleLoading"
+                :disabled="!selectedSource"
+                @click="loadRegionExample"
+              >
                 {{ t('conversion_example') }}
               </el-button>
               <el-alert
@@ -89,7 +95,13 @@
                 :placeholder="t('conversion_gene_placeholder')"
               />
               <div class="input-hint">{{ t('conversion_coord_hint') }}</div>
-              <el-button size="small" class="mt-2" @click="loadGeneExample">
+              <el-button
+                size="small"
+                class="mt-2"
+                :loading="exampleLoading"
+                :disabled="!selectedSource"
+                @click="loadGeneExample"
+              >
                 {{ t('conversion_example') }}
               </el-button>
               <el-alert
@@ -452,45 +464,41 @@ const runConvert = async () => {
 }
 
 /**
- * 示例数据：从后端取源基因组真实存在的基因及其坐标，
- * 避免不同基因组染色体/基因命名风格不同（如 Chr01 vs Ghir_A01）导致示例无效。
- * 链路：Meilisearch 空查询（按基因组过滤）取若干基因 ID -> genes/lookup/ 拿 gene 区间。
+ * 示例数据：由后端从 genemaster 取源基因组真实存在的基因及其坐标，
+ * 并在有 chain 时校验这些基因确实能映射到目标基因组，保证示例可直接转换。
  */
+interface ExampleGene {
+  gene_id: string
+  chr: string
+  start: number
+  end: number
+  strand: string
+  region: string
+}
+
 const exampleLoading = ref(false)
-const exampleCache = ref<{ geneIds: string; regions: string } | null>(null)
+const exampleCache = ref<{ key: string; geneIds: string; regions: string } | null>(null)
 
 const loadExampleGenes = async () => {
   if (!selectedSource.value || exampleLoading.value) return
+  const key = `${selectedSource.value}->${selectedTarget.value}`
+  if (exampleCache.value?.key === key) return
   exampleLoading.value = true
   try {
-    const res = await apiPost<any>('/CottonOGD_api/api/v1/search/indexes/genemaster/search/', {
-      q: '',
-      limit: 4,
-      filter: `genome_id = "${selectedSource.value}"`,
-    })
-    const geneIds: string[] = (res?.hits || res?.items || []).map((h: any) => h.geneid).filter(Boolean)
-    if (!geneIds.length) return
-
-    const lookup = await apiPost<any>('/CottonOGD_api/api/v1/genes/lookup/', {
-      gene_id: geneIds.join('\n'),
-      genome_id: selectedSource.value,
-      mode: 'summary',
-      request_id: `conversion_example_${Date.now()}`,
-    })
-    let geneInfo = lookup?.gene_info_result || []
-    if (typeof geneInfo === 'string') {
-      try { geneInfo = JSON.parse(geneInfo) } catch { geneInfo = [] }
-    }
-    const geneRows = geneInfo.filter((r: any) => r.type === 'gene' && r.seqid && r.start && r.end)
-
-    const idList = geneRows.length
-      ? geneRows.map((r: any) => r.geneid || r.ID)
-      : geneIds
-    const regionList = geneRows.slice(0, 2).map((r: any) => `${r.seqid}:${r.start}-${r.end}`)
-
+    const data = await apiGet<{ genes?: ExampleGene[] }>(
+      '/CottonOGD_api/api/v1/conversion/example/',
+      {
+        source_genome: selectedSource.value,
+        target_genome: selectedTarget.value,
+        limit: 2,
+      },
+    )
+    const genes = data?.genes || []
+    if (!genes.length) return
     exampleCache.value = {
-      geneIds: idList.slice(0, 2).join('\n'),
-      regions: regionList.length ? regionList.join('\n') : '',
+      key,
+      geneIds: genes.map(g => g.gene_id).join('\n'),
+      regions: genes.map(g => g.region).filter(Boolean).join('\n'),
     }
   } catch (e) {
     console.error('加载示例基因失败:', e)
@@ -499,24 +507,14 @@ const loadExampleGenes = async () => {
   }
 }
 
-const loadRegionExample = () => {
-  if (exampleCache.value?.regions) {
-    regionInput.value = exampleCache.value.regions
-  } else {
-    loadExampleGenes().then(() => {
-      if (exampleCache.value?.regions) regionInput.value = exampleCache.value.regions
-    })
-  }
+const loadRegionExample = async () => {
+  await loadExampleGenes()
+  if (exampleCache.value?.regions) regionInput.value = exampleCache.value.regions
 }
 
-const loadGeneExample = () => {
-  if (exampleCache.value?.geneIds) {
-    geneInput.value = exampleCache.value.geneIds
-  } else {
-    loadExampleGenes().then(() => {
-      if (exampleCache.value?.geneIds) geneInput.value = exampleCache.value.geneIds
-    })
-  }
+const loadGeneExample = async () => {
+  await loadExampleGenes()
+  if (exampleCache.value?.geneIds) geneInput.value = exampleCache.value.geneIds
 }
 
 const exportCsv = () => {

@@ -3,7 +3,9 @@
 统一存储架构（与 uniprot/interproscan/eggnog 统一注释导入一致，不另建表）：
 - ``gene_annotation_v2``：gene_id（genemaster.id）+ annotation_entry_id + source_id
   + 证据字段（evalue/score/hit_rank/extra JSON）；InterProScan 的 Start/Stop
-  坐标、分析库名等存入 ``extra``，eggNOG 的 21 列原始字段也存入 ``extra``。
+  坐标、分析库名等存入 ``extra``；eggNOG `extra` 仅存
+  query/seed_ortholog/eggNOG_OGs 文本（只存储、不参与查询逻辑），
+  不再存 evalue/score 与整行 21 列。
 - ``annotation_entry``：source + accession 唯一（eggNOG OG id / InterProScan 签名
   accession）。
 - SQLite 注释字典（eggnog.sqlite / interproscan.sqlite）：按 accession 提供
@@ -264,108 +266,58 @@ def split_multi(value: str | None, separator: str = ',') -> list[str]:
     return [p for p in parts if p and p not in EGGNOG_EMPTY]
 
 
-def eggnog_field_map(raw_row: dict) -> dict:
-    """emapper.annotations 单行 -> 全部 21 列字段 + 拆分后的 list。
-
-    原始连接串保留（不丢失原始数据）；列表字段存拆分后的 JSON 列，
-    供前端拆分展示（GO/KEGG/EC/CAZy/Pfam 等）。
-    """
-    row = raw_row
-    text = {
-        'query': normalize_value(row.get('query')),
-        'seed_ortholog': normalize_value(row.get('seed_ortholog')),
-        'evalue': _to_float(row.get('evalue')),
-        'score': _to_float(row.get('score')),
-        'eggnog_ogs': normalize_value(row.get('eggNOG_OGs')),
-        'max_annot_lvl': normalize_value(row.get('max_annot_lvl')),
-        'COG_category': normalize_value(row.get('COG_category')),
-        'Description': normalize_value(row.get('Description')),
-        'Preferred_name': normalize_value(row.get('Preferred_name')),
-        'GOs': normalize_value(row.get('GOs')),
-        'EC': normalize_value(row.get('EC')),
-        'KEGG_ko': normalize_value(row.get('KEGG_ko')),
-        'KEGG_Pathway': normalize_value(row.get('KEGG_Pathway')),
-        'KEGG_Module': normalize_value(row.get('KEGG_Module')),
-        'KEGG_Reaction': normalize_value(row.get('KEGG_Reaction')),
-        'KEGG_rclass': normalize_value(row.get('KEGG_rclass')),
-        'BRITE': normalize_value(row.get('BRITE')),
-        'KEGG_TC': normalize_value(row.get('KEGG_TC')),
-        'CAZy': normalize_value(row.get('CAZy')),
-        'BiGG_Reaction': normalize_value(row.get('BiGG_Reaction')),
-        'PFAMs': normalize_value(row.get('PFAMs')),
-    }
-    text['_extra'] = {k: normalize_value(row.get(k))
-                      for k in ('KEGG_Pathway', 'KEGG_Module', 'KEGG_Reaction',
-                                'KEGG_rclass', 'BRITE', 'KEGG_TC',
-                                'BiGG_Reaction', 'eggNOG_OGs')
-                      if k in row}
-    return text
+# emapper.annotations 仅保留的 7 个字段 -> 列索引（0-based）。
+# 其余列（GOs/EC/KEGG_*/PFAMs 等）解析时直接丢弃，避免 v2/字典膨胀。
+EGGNOG_KEEP_FIELDS = (
+    ('query', 0),
+    ('seed_ortholog', 1),
+    ('eggNOG_OGs', 4),
+    ('max_annot_lvl', 5),
+    ('COG_category', 6),
+    ('Description', 7),
+    ('Preferred_name', 8),
+)
 
 
 def eggnog_row_to_dict(raw_row: dict) -> dict:
-    """eggnog_field_map 输出 + 拆分 list 列（供落库）。"""
-    base = eggnog_field_map(raw_row)
-    text = base.pop('_extra')
-    # 其余多值字段（module/reaction/rclass/brite/tc/bigg）存拆分列表（键带 _list 后缀，
-    # 与 *_list 模型列命名一致，供前端拆分展示、不压缩成不可搜索的单字符串）
-    extra_list_keys = (
-        'KEGG_Pathway', 'KEGG_Module', 'KEGG_Reaction', 'KEGG_rclass',
-        'BRITE', 'KEGG_TC', 'BiGG_Reaction')
-    extra_lists = {
-        f'{k}_list': split_multi(text.get(k)) for k in extra_list_keys
-    }
+    """emapper.annotations 单行 -> 仅 7 个必需字段（其余列丢弃）。
+
+    - Description 保留原始文本（可能含空格/`-`，因此调用方必须按 tab 分列）；
+    - Preferred_name 为空/`-` 时归 None（不显示为有效注释）；
+    - seed_ortholog / eggNOG_OGs 只存储（写入 v2.extra 文本），不参与查询逻辑。
+    """
     return {
-        'query': base['query'],
-        'seed_ortholog': base['seed_ortholog'],
-        'evalue': base['evalue'],
-        'score': base['score'],
-        'eggnog_ogs': base['eggnog_ogs'],
-        'max_annot_lvl': base['max_annot_lvl'],
-        'cog_category': base['COG_category'],
-        'description': base['Description'],
-        'preferred_name': base['Preferred_name'],
-        'gos': base['GOs'],
-        'ec': base['EC'],
-        'kegg_ko': base['KEGG_ko'],
-        'kegg_pathway': base['KEGG_Pathway'],
-        'kegg_module': base['KEGG_Module'],
-        'kegg_reaction': base['KEGG_Reaction'],
-        'kegg_rclass': base['KEGG_rclass'],
-        'brite': base['BRITE'],
-        'kegg_tc': base['KEGG_TC'],
-        'cazy': base['CAZy'],
-        'bigg_reaction': base['BiGG_Reaction'],
-        'pfams': base['PFAMs'],
-        'gos_list': split_multi(base['GOs']),
-        'kegg_ko_list': split_multi(base['KEGG_ko']),
-        'kegg_pathway_list': split_multi(base['KEGG_Pathway']),
-        'ec_list': split_multi(base['EC']),
-        'cazy_list': split_multi(base['CAZy']),
-        'pfams_list': split_multi(base['PFAMs']),
-        'cog_category_list': split_multi(base['COG_category']),
-        'extra_lists': extra_lists or None,
+        'query': normalize_value(raw_row.get('query')),
+        'seed_ortholog': normalize_value(raw_row.get('seed_ortholog')),
+        'eggnog_ogs': normalize_value(raw_row.get('eggNOG_OGs')),
+        'max_annot_lvl': normalize_value(raw_row.get('max_annot_lvl')),
+        'cog_category': normalize_value(raw_row.get('COG_category')),
+        'description': normalize_value(raw_row.get('Description')),
+        'preferred_name': normalize_value(raw_row.get('Preferred_name')),
     }
+
+
+def eggnog_field_map(raw_row: dict) -> dict:
+    """兼容别名（历史调用）：等价于 eggnog_row_to_dict。"""
+    return eggnog_row_to_dict(raw_row)
 
 
 def parse_emapper_annotations(content: str, source_name: str = 'eggnog') -> list[dict]:
-    """解析 emapper.annotations 文本为蛋白级注释记录（保留全部原始行）。
+    """解析 emapper.annotations 文本为蛋白级注释记录（仅 7 个必需字段）。
 
     文件格式：首部若干 `## ...` 注释行，随后一行 `#query\t...` 表头，
-    再是数据行（制表符分隔 21 列）。空值/'-' 统一为 None；
-    原始连接串保留。
+    再是数据行（制表符分隔）。Description 可能含空格/`-`，必须按 tab 分列，
+    不能按空格拆分；所有 `#` 开头的行跳过。空值/`-` 统一为 None。
     """
     records = []
-    header_seen = False
     for line in content.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith('#'):
+        if not line or line.lstrip().startswith('#'):
             continue  # 文件头注释 + 表头行
         parts = line.split('\t')
-        # 按 21 列对齐，不足补 None（允许文件末尾含空列/换行造成列数不一致）
-        width = len(EGGNOG_ANNOTATION_COLUMNS)
-        parts = (parts + [None] * width)[:width]
-        row = {col: parts[i] for i, col in enumerate(EGGNOG_ANNOTATION_COLUMNS)}
-        # 允许超长行（原始文件可能含末尾换行），按列截取不报错
+        row = {
+            col: (parts[idx] if idx < len(parts) else '')
+            for col, idx in EGGNOG_KEEP_FIELDS
+        }
         records.append(eggnog_row_to_dict(row))
     return records
 
@@ -635,11 +587,8 @@ def _dict_entries(dict_source: str, accessions) -> dict:
 
 def _empty_fields(record: dict) -> list:
     """记录中为空（None/空列表/空串）的字段列表（前端提示）。"""
-    keys = ('query', 'seed_ortholog', 'evalue', 'score', 'eggnog_ogs',
-            'max_annot_lvl', 'COG_category', 'Description', 'Preferred_name',
-            'GOs', 'EC', 'KEGG_ko', 'KEGG_Pathway', 'KEGG_Module',
-            'KEGG_Reaction', 'KEGG_rclass', 'BRITE', 'KEGG_TC', 'CAZy',
-            'BiGG_Reaction', 'PFAMs')
+    keys = ('query', 'seed_ortholog', 'eggnog_ogs', 'max_annot_lvl',
+            'cog_category', 'description', 'preferred_name')
     return [k for k in keys if record.get(k) in (None, [], '')]
 
 
@@ -647,8 +596,11 @@ def get_eggnog_annotation(protein_id: str) -> dict:
     """查询基因/蛋白的 eggNOG 注释（id 与证据来自 v2，描述来自 eggnog 字典）。
 
     - 输入可为蛋白 ID（去版本后缀定位基因）、基因 ID 或 db_id；
-    - v2 中每条 eggNOG OG 关联一行（来源 eggnog），保留 evalue/score/extra；
-    - OG 的描述（name/description）由 eggnog.sqlite 字典按 OG accession 提供。
+    - v2 中每条 eggNOG OG 关联一行（来源 eggnog），extra 仅存
+      query/seed_ortholog/eggNOG_OGs（文本，只存储、不参与查询逻辑）；
+    - OG 描述（name/description）、max_annot_lvl、COG_category、
+      Preferred_name 由 eggnog.sqlite 字典按 OG accession 提供；
+    - evalue/score/hit_rank 仅对历史存量行做兼容读取，新导入不再写入。
     无注释返回 found=False（数据缺失属正常业务状态，不报错）。
     """
     key = normalize_value(protein_id)
@@ -671,20 +623,36 @@ def get_eggnog_annotation(protein_id: str) -> dict:
     annotations = []
     for accession, evalue, score, hit_rank, extra, _source_name in rows:
         ex = _parse_extra(extra)
-        entry = entries.get(accession)
+        entry = entries.get(accession) or {}
+        meta = entry.get('metadata') or {}
+        if not isinstance(meta, dict):
+            meta = {}
+        preferred_name = (entry.get('name') or ex.get('Preferred_name')
+                          or ex.get('preferred_name'))
+        description = (entry.get('description') or ex.get('Description')
+                       or ex.get('description'))
         record = {
             'accession': accession,
             'eggnog_og': accession,
-            'name': (entry or {}).get('name') or ex.get('Preferred_name'),
-            'description': (entry or {}).get('description') or ex.get('Description'),
+            'name': preferred_name,
+            'description': description,
+            'preferred_name': preferred_name,
+            'query': ex.get('query'),
+            'cog_category': (meta.get('COG_category')
+                             or ex.get('COG_category')
+                             or ex.get('cog_category')),
+            'max_annot_lvl': (meta.get('max_annot_lvl')
+                             or ex.get('max_annot_lvl')),
+            'seed_ortholog': ex.get('seed_ortholog'),
+            'eggnog_ogs': ex.get('eggNOG_OGs') or ex.get('eggnog_ogs'),
             'evalue': evalue if evalue is not None else _to_float(ex.get('evalue')),
             'score': score if score is not None else _to_float(ex.get('score')),
             'hit_rank': hit_rank,
-            'metadata': (entry or {}).get('metadata'),
+            'metadata': entry.get('metadata'),
             'extra': ex,
-            'missing': entry is None,
+            'missing': not entry,
         }
-        # extra 若携带 21 列原始字段（统一导入写入），一并透传给前端
+        # 兼容历史存量：extra 若仍携带旧 21 列字段则透传给前端
         for col in EGGNOG_ANNOTATION_COLUMNS:
             if col in ex and col not in record:
                 record[col] = ex[col]
@@ -1050,6 +1018,36 @@ def _eggnog_og_ids(eggnog_ogs) -> list:
     return result
 
 
+def _pick_eggnog_og(eggnog_ogs: str, max_annot_lvl: str) -> str | None:
+    """按 max_annot_lvl 的 taxid 从 eggNOG_OGs 中选唯一最佳 OG。
+
+    max_annot_lvl 形如 "35493|Streptophyta"，taxid 为首段数字。
+    eggNOG_OGs 形如 "KOG1362@1|root,KOG1362@2759|Eukaryota,37JCY@33090|Viridiplantae,3GCF3@35493|Streptophyta"。
+    返回匹配该 taxid 的 OG id；若无匹配或任一为空，返回 None（调用方再退回首个 OG）。
+    """
+    if not eggnog_ogs or not max_annot_lvl:
+        return None
+    taxid = str(max_annot_lvl).split('|')[0].strip()
+    if not taxid:
+        return None
+    target = '@' + taxid + '|'
+    for part in str(eggnog_ogs).split(','):
+        part = part.strip()
+        if target in part:
+            og = part.split('@')[0].strip()
+            if og and og != '-':
+                return og
+    # fallback: 以 @taxid 结尾
+    target_end = '@' + taxid
+    for part in str(eggnog_ogs).split(','):
+        part = part.strip()
+        if part.endswith(target_end):
+            og = part.split('@')[0].strip()
+            if og and og != '-':
+                return og
+    return None
+
+
 def _parse_rows(path) -> list:
     content = Path(path).read_text(encoding='utf-8', errors='replace')
     return content
@@ -1060,7 +1058,9 @@ def import_functional_annotation(species_name: str,
     """解析某物种某来源的功能注释并写入统一存储（v2 + annotation_entry）。
 
     描述性字段不落 MySQL，由 SQLite 字典按 accession 提供；原始文件保留。
-    - eggNOG: emapper.annotations 21 列 -> 每条 OG 一行 v2（extra 存 21 列原始字段）
+    - eggNOG: emapper.annotations -> 每条 OG 一行 slim v2；
+      extra 仅存 query/seed_ortholog/eggNOG_OGs（文本，只存储不参与逻辑），
+      不再写 evalue/score/hit_rank（描述/分类由 eggnog 字典提供）。
     - InterProScan: inspr6.tsv 逐行 -> 每条匹配一行 v2（extra 存 Start/Stop 等原始字段）
     返回 {source, species, file_count, rows_inserted, skipped_unmapped, protein_ids}
     """
@@ -1091,9 +1091,22 @@ def import_functional_annotation(species_name: str,
                 skipped += 1
                 continue
             protein_ids.append(query)
-            for og in _eggnog_og_ids(rec.get('eggnog_ogs')):
-                v2_rows.append((db_id, og, rec.get('evalue'), rec.get('score'),
-                                None, rec))
+            # slim extra：seed_ortholog / eggNOG_OGs 仅存储（不参与查询逻辑），
+            # query 用于溯源；空值不写入。evalue/score/hit_rank 不再存储。
+            extra = {
+                'query': query,
+                'seed_ortholog': rec.get('seed_ortholog'),
+                'eggNOG_OGs': rec.get('eggnog_ogs'),
+            }
+            extra = {k: v for k, v in extra.items() if v}
+            # 只写入 max_annot_lvl 指定层级对应的唯一 OG
+            best_og = _pick_eggnog_og(rec.get('eggnog_ogs'), rec.get('max_annot_lvl'))
+            if best_og is None:
+                # 回退：取首个有效 OG
+                ogs = _eggnog_og_ids(rec.get('eggnog_ogs'))
+                best_og = ogs[0] if ogs else None
+            if best_og:
+                v2_rows.append((db_id, best_og, None, None, None, extra))
         rows_inserted = _write_v2_rows('eggnog', v2_rows)
         return {'source': 'eggnog', 'species': species_name,
                 'file_count': file_count, 'rows_inserted': rows_inserted,
