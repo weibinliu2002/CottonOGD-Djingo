@@ -1,29 +1,24 @@
 """eggNOG-mapper / InterProScan 功能注释（纯数据/解析层，无 HTTP 依赖）。
 
-统一存储架构（与 uniprot/interproscan/eggnog 统一注释导入一致，不另建表）：
-- ``gene_annotation_v2``：gene_id（genemaster.id）+ annotation_entry_id + source_id
-  + 证据字段（evalue/score/hit_rank/extra JSON）；InterProScan 的 Start/Stop
-  坐标、分析库名等存入 ``extra``；eggNOG `extra` 仅存
-  query/seed_ortholog/eggNOG_OGs 文本（只存储、不参与查询逻辑），
-  不再存 evalue/score 与整行 21 列。
-- ``annotation_entry``：source + accession 唯一（eggNOG OG id / InterProScan 签名
-  accession）。
-- SQLite 注释字典（eggnog.sqlite / interproscan.sqlite）：按 accession 提供
-  name/description/category/metadata 描述信息。
+统一存储架构（不新增表；source 分级标注；表只存关系，描述走 SQLite 字典）：
+- ``annotation_source``：InterProScan 新写入按三级标注为
+  ``interpro_l1``（基因整体功能/IPR）、``interpro_l2``（域/家族/位点/指纹）、
+  ``interpro_l3``（结构分类/辅助预测）；历史 ``interproscan/domain`` 兼容读取。
+- ``gene_annotation_v2``：gene_id + annotation_entry_id + source_id + extra。
+  InterProScan extra 仅保留关联关系 ``{"ipr":"IPR..."}``（有 IPR 时），
+  **不存储** Start/End/Score/E-value/GO/Pathway。
+- ``annotation_entry``：source + accession + category 唯一语义；L2/L3 的
+  accession=Signature ID、category=Analysis；L1 的 accession=IPR ID、
+  category='interpro'。name/description 不作为权威存储，由字典补全。
+- SQLite 字典（interproscan.sqlite）：按 accession 提供 IPR/Signature 描述。
 
-查询模式（用户从 gene_annotation_v2 获取 id/证据，从字典获取描述）：
-- 按基因或蛋白定位 -> genemaster.id -> gene_annotation_v2 关联行 ->
-  批量查 SQLite 字典补全描述。
-- 兼容历史来源名：InterProScan 数据在 v2 中可能记为 ``interproscan`` 或
-  ``domain``（早期统一导入），两者都映射到 interproscan 字典。
-
-eggNOG/InterProScan 文件位置只在后端配置（settings.FUNCTIONAL_ANNOTATION_*），
-不写入数据库、不修改分析产物、不重跑分析程序。
+InterProScan GO/Pathway 完全不处理（GO/KEGG 走独立注释系统）。
 """
 from __future__ import annotations
 
 import json
 import logging
+from collections import defaultdict
 from pathlib import Path
 
 from django.conf import settings
@@ -34,14 +29,23 @@ from CottonOGD.server.annotations import dictionary as _dictionary
 
 logger = logging.getLogger(__name__)
 
-# v2 中的来源名（eggNOG 固定 eggnog；InterProScan 早期统一导入记为 domain）
+# v2 中的来源名
 SOURCE_EGGNOG = 'eggnog'
-INTERPROSCAN_SOURCE_NAMES = ('interproscan', 'domain')
+# InterProScan 三级 source（新写入）；历史 interproscan/domain 兼容读取
+INTERPROSCAN_L1 = 'interpro_l1'
+INTERPROSCAN_L2 = 'interpro_l2'
+INTERPROSCAN_L3 = 'interpro_l3'
+INTERPROSCAN_LEVEL_SOURCES = (INTERPROSCAN_L1, INTERPROSCAN_L2, INTERPROSCAN_L3)
+INTERPROSCAN_LEGACY_SOURCES = ('interproscan', 'domain')
+INTERPROSCAN_SOURCE_NAMES = (*INTERPROSCAN_LEVEL_SOURCES, *INTERPROSCAN_LEGACY_SOURCES)
 # v2 来源名 -> SQLite 字典 source
 _DICT_SOURCE = {
     'eggnog': 'eggnog',
     'interproscan': 'interproscan',
     'domain': 'interproscan',
+    INTERPROSCAN_L1: 'interproscan',
+    INTERPROSCAN_L2: 'interproscan',
+    INTERPROSCAN_L3: 'interproscan',
 }
 
 # emapper.annotations 的 21 列（任务第二节字段表顺序）
@@ -65,57 +69,44 @@ INTERPROSCAN_TSV_COLUMNS = (
     'GO annotations', 'Pathways annotations',
 )
 
-# InterProScan 分析来源 -> 展示分类（任务第四节：17 种来源按类型分类，不合并不同 DB 命中）
-# 来源原始值保留；keys 为来源小写归一形式
+# InterProScan 分级配置（配置化映射，见 interproscan/config.py）
+from CottonOGD.server.annotations.interproscan import config as _ipr_cfg  # noqa: E402
+
 INTERPROSCAN_ANALYSIS_CLASSES = (
-    ('protein_family', '蛋白家族/结构域',
-     ('pfam', 'smart', 'cdd', 'gene3d', 'superfamily', 'panther',
-      'pirsf', 'ncbifam', 'funfam')),
-    ('conservative_site', '保守位点/序列模式',
-     ('pirs', 'prosite', 'prints', 'hamap')),
-    ('protein_feature', '蛋白特征预测',
-     ('mobidb_lite', 'coils')),
-    ('enzyme', '酶功能分类', ('sfld',)),
-    ('other', '其他功能分类', ('interproscan',)),
-    ('qc_hint', '质量控制提示', ('antifam',)),
+    ('L1', '一级：基因整体功能注释', ('InterPro',)),
+    ('L2', '二级：功能结构域及蛋白家族注释', _ipr_cfg.SPEC_L2_ANALYSES),
+    ('L3', '三级：结构分类及辅助预测', _ipr_cfg.SPEC_L3_ANALYSES),
 )
 
-# InterProScan 标准 17 种分析来源（TSV Analysis 列原始值）
+# InterProScan 分析来源清单（前端筛选）；spec 明确列出的优先，其余实际存在的跟随数据
 INTERPROSCAN_ANALYSIS_SOURCES = (
-    'PIRSR', 'Pfam', 'MobiDB-lite', 'CATH-Gene3D', 'SUPERFAMILY',
-    'PANTHER', 'PROSITE profiles', 'SMART', 'CDD', 'PRINTS', 'COILS',
-    'PROSITE patterns', 'NCBIFAM', 'PIRSF', 'HAMAP', 'SFLD', 'AntiFam',
+    'Pfam', 'SMART', 'CDD', 'PANTHER', 'PROSITE profiles', 'PROSITE patterns', 'PRINTS',
+    'CATH-Gene3D', 'SUPERFAMILY', 'MobiDB-lite',
+    'PIRSR', 'NCBIFAM', 'PIRSF', 'HAMAP', 'FunFam', 'SFLD', 'COILS', 'AntiFam',
 )
 
-# 来源 -> (class_key, class_name)；未知来源归 other
-_INTERPROSCAN_ANALYSIS_CLASS_MAP = {
+ANALYSIS_CLASS_META: dict[str, tuple[str, tuple[str, ...]]] = {
     class_key: (name, keys)
     for class_key, name, keys in INTERPROSCAN_ANALYSIS_CLASSES
 }
 
 
 def _norm_source(text: str) -> str:
-    """来源归一：小写、去空格/下划线（保留字母数字）。"""
-    return ''.join(c for c in str(text or '').strip().lower()
-                   if c.isalnum())
+    return ''.join(c for c in str(text or '').strip().lower() if c.isalnum())
 
 
 def _source_class(source: str) -> tuple[str, str]:
-    """InterProScan 来源 -> (class_key, class_name)；未知来源归 other。"""
-    src = _norm_source(source)
-    if not src:
-        return 'other', '其他功能分类'
-    for class_key, (name, keys) in _INTERPROSCAN_ANALYSIS_CLASS_MAP.items():
-        key_norms = {_norm_source(k) for k in keys}
-        if any(src in kn or kn in src for kn in key_norms):
-            return class_key, name
-    return 'other', '其他功能分类'
+    """兼容旧调用：返回 (level, level_name)。"""
+    level = _ipr_cfg.analysis_level(source)
+    return level, _level_name(level)
 
 
-ANALYSIS_CLASS_META: dict[str, tuple[str, tuple[str, ...]]] = {
-    class_key: (name, keys)
-    for class_key, name, keys in INTERPROSCAN_ANALYSIS_CLASSES
-}
+def _level_name(level: str) -> str:
+    return {
+        INTERPROSCAN_L1: '一级：基因整体功能注释',
+        INTERPROSCAN_L2: '二级：功能结构域及蛋白家族注释',
+        INTERPROSCAN_L3: '三级：结构分类及辅助预测',
+    }.get(level, level)
 
 
 # =============================================================================
@@ -333,6 +324,39 @@ def normalize_interproscan_tsv(value) -> str | None:
     if text == '-' or text == '':
         return None
     return text
+
+
+def parse_interproscan_tsv_tiered(content: str) -> list[dict]:
+    """标准 TSV -> 三级流水线统一记录（仅保留 spec 需要的字段）。
+
+    解析 15 列；丢弃 start/stop/score/status/date/go/pathway 等不存储字段；
+    '-'/'空' 归 None；缺 analysis/signature/protein 的行跳过。
+    """
+    out = []
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        parts = line.split('\t')
+        if len(parts) < 15:
+            parts = parts + [''] * (15 - len(parts))
+        protein = normalize_interproscan_tsv(parts[0])
+        analysis = normalize_interproscan_tsv(parts[3])
+        sig = normalize_interproscan_tsv(parts[4])
+        if not protein or not analysis or not sig:
+            continue
+        ipr = normalize_interproscan_tsv(parts[11]) if len(parts) > 11 else None
+        ipr_desc = normalize_interproscan_tsv(parts[12]) if len(parts) > 12 else None
+        sig_desc = normalize_interproscan_tsv(parts[5])
+        out.append({
+            'protein_accession': protein,
+            'analysis': analysis,
+            'signature_accession': sig,
+            'signature_description': sig_desc,
+            'interpro_accession': ipr,
+            'interpro_description': ipr_desc,
+        })
+    return out
 
 
 def parse_interproscan_tsv(content: str) -> list[dict]:
@@ -671,23 +695,210 @@ def get_eggnog_annotation(protein_id: str) -> dict:
     }
 
 
-def get_interproscan_matches(protein_id: str,
-                            analysis: str = '',
-                            limit: int = 200,
-                            offset: int = 0) -> dict:
-    """查询基因/蛋白的 InterProScan 全部匹配（v2 + interproscan 字典）。
+def _v2_rows_tiered(db_id, source_names=INTERPROSCAN_SOURCE_NAMES):
+    """查询某基因的 InterProScan v2 行，携带 source_name 与 entry.category。
 
-    - 数据来自 gene_annotation_v2（来源 interproscan/domain），逐条保留原始匹配，
-      不合并不同数据库命中；
-    - Start/Stop 坐标、分析库名、InterPro 条目等存于 v2.extra（统一导入写入后可用）；
-    - 签名描述由 interproscan.sqlite 字典按签名 accession 提供；
-    - analysis 按分析库过滤；limit/offset 分页。
+    返回 [(accession, extra, source_name, category, entry_id), ...]
+    """
+    if db_id is None or not source_names:
+        return []
+    ph = ','.join(['%s'] * len(source_names))
+    sql = (
+        'SELECT ae.accession, ge.extra, s.name AS source_name, '
+        'ae.category, ae.id AS entry_id '
+        'FROM gene_annotation_v2 ge '
+        'JOIN annotation_entry ae ON ae.id = ge.annotation_entry_id '
+        'JOIN annotation_source s ON s.id = ae.source_id '
+        f'WHERE ge.gene_id = %s AND s.name IN ({ph})'
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(sql, [db_id, *source_names])
+        return cursor.fetchall()
+
+
+def _ipr_desc_from_dict(entries: dict, ipr: str | None) -> str | None:
+    if not ipr:
+        return None
+    e = entries.get(ipr) or {}
+    return e.get('description') or e.get('name') or None
+
+
+def _level_for_source(source_name: str, category: str | None, analysis: str | None) -> str:
+    if source_name in (INTERPROSCAN_L1, INTERPROSCAN_L2, INTERPROSCAN_L3):
+        return source_name
+    # legacy interproscan/domain: 按 analysis 分类
+    if analysis:
+        return _ipr_cfg.analysis_level(analysis)
+    if category and category.lower() == 'interpro':
+        return INTERPROSCAN_L1
+    return INTERPROSCAN_L2
+
+
+def get_interproscan_annotation(protein_id: str) -> dict:
+    """按三级体系返回基因/蛋白的 InterProScan 注释。
+
+    一级(L1): Gene ID + IPR ID + InterPro Description
+    二级(L2): Gene ID + Analysis + Signature ID + Signature Description
+    三级(L3): Gene ID + Analysis + Signature ID + Signature Description
+    关联：L2/L3 通过 extra.ipr/ipr_id 关联到 L1（仅同一 gene+IPR）。
+    不返回 GO/Pathway/坐标/Score/E-value。
     """
     key = normalize_value(protein_id)
     if not key:
         raise InvalidValueError('protein_id is required')
-    if isinstance(analysis, str):
-        analysis = analysis.strip()
+    geneid, db_id = _resolve_gene(key)
+    rows = _v2_rows_tiered(db_id)
+    if not rows:
+        return {
+            'protein_id': key, 'gene_id': geneid, 'db_id': db_id,
+            'found': False, 'missing_reason': 'NO_INTERPROSCAN_MATCH',
+            'level1': [], 'level2': [], 'level3': [],
+            'ipr_evidence': {},
+        }
+
+    # 收集需要查字典的 accession（签名 + IPR）
+    accessions = []
+    for acc, extra, _src, _cat, _eid in rows:
+        if acc:
+            accessions.append(acc)
+        ex = _parse_extra(extra)
+        ipr = ex.get('ipr') or ex.get('ipr_id') or ex.get('interpro_accession')
+        if ipr:
+            accessions.append(ipr)
+    dict_entries = _dict_entries('interproscan', accessions)
+
+    l1_map = {}  # ipr -> record
+    l2_map = {}  # (analysis,sig) -> record
+    l3_map = {}  # (analysis,sig,desc_key) -> record
+    ipr_evidence = defaultdict(lambda: {'level2': [], 'level3': []})
+
+    for acc, extra, src, category, _eid in rows:
+        ex = _parse_extra(extra)
+        analysis = ex.get('database') or ex.get('analysis') or category or src
+        sig_desc = (dict_entries.get(acc) or {}).get('description') \
+            or (dict_entries.get(acc) or {}).get('name') \
+            or ex.get('signature_description') or ex.get('ipr_desc')
+        ipr = _norm_source_ipr(ex.get('ipr') or ex.get('ipr_id') or ex.get('interpro_accession'))
+        ipr_desc = _ipr_desc_from_dict(dict_entries, ipr) or ex.get('ipr_desc') or ex.get('interpro_description')
+
+        level = _level_for_source(src, category, analysis)
+
+        if level == INTERPROSCAN_L1 or (src in INTERPROSCAN_LEGACY_SOURCES and ipr and acc == ipr):
+            # L1 记录：来自 L1 source，或 legacy 中 accession 本身是 IPR
+            ipr_acc = ipr or (acc if str(acc).upper().startswith('IPR') else None)
+            if not ipr_acc:
+                # legacy 行无 IPR 不能升为 L1
+                pass
+            else:
+                if ipr_acc not in l1_map:
+                    l1_map[ipr_acc] = {
+                        'gene_id': geneid,
+                        'ipr_accession': ipr_acc,
+                        'interpro_description': ipr_desc or sig_desc,
+                    }
+                elif not l1_map[ipr_acc]['interpro_description'] and (ipr_desc or sig_desc):
+                    l1_map[ipr_acc]['interpro_description'] = ipr_desc or sig_desc
+                # legacy L1 行本身不作为 L2/L3 证据
+                if src in INTERPROSCAN_LEVEL_SOURCES:
+                    continue
+                # legacy 行若同时携带 signature 信息，继续作为证据处理
+                if not analysis or not acc or str(acc).upper().startswith('IPR'):
+                    continue
+
+        if level == INTERPROSCAN_L1 and src in INTERPROSCAN_LEVEL_SOURCES:
+            continue
+
+        # legacy 行：也可能贡献 L1（有 ipr）
+        if src in INTERPROSCAN_LEGACY_SOURCES and ipr:
+            if ipr not in l1_map:
+                l1_map[ipr] = {
+                    'gene_id': geneid,
+                    'ipr_accession': ipr,
+                    'interpro_description': ipr_desc,
+                }
+            elif not l1_map[ipr]['interpro_description'] and ipr_desc:
+                l1_map[ipr]['interpro_description'] = ipr_desc
+
+        evidence_level = level if level in (INTERPROSCAN_L2, INTERPROSCAN_L3) else _ipr_cfg.analysis_level(analysis)
+        rec = {
+            'gene_id': geneid,
+            'analysis': analysis,
+            'signature_accession': acc,
+            'signature_description': sig_desc,
+        }
+        if ipr:
+            rec['ipr_accession'] = ipr
+
+        if evidence_level == INTERPROSCAN_L2:
+            k2 = (str(analysis), str(acc))
+            if k2 not in l2_map:
+                l2_map[k2] = rec
+            else:
+                if not l2_map[k2].get('signature_description') and sig_desc:
+                    l2_map[k2]['signature_description'] = sig_desc
+                if not l2_map[k2].get('ipr_accession') and ipr:
+                    l2_map[k2]['ipr_accession'] = ipr
+        else:
+            dk = ' '.join(str(sig_desc or '').split()).lower()
+            k3 = (str(analysis), str(acc), dk)
+            if k3 not in l3_map:
+                l3_map[k3] = rec
+            else:
+                if not l3_map[k3].get('signature_description') and sig_desc:
+                    l3_map[k3]['signature_description'] = sig_desc
+                if not l3_map[k3].get('ipr_accession') and ipr:
+                    l3_map[k3]['ipr_accession'] = ipr
+
+    # 关联：只把有相同 ipr 的证据挂到该 ipr（不把同基因所有证据挂给所有 IPR）
+    for rec in l2_map.values():
+        ipr = rec.get('ipr_accession')
+        if ipr and ipr in l1_map:
+            ipr_evidence[ipr]['level2'].append({
+                'analysis': rec['analysis'],
+                'signature_accession': rec['signature_accession'],
+            })
+    for rec in l3_map.values():
+        ipr = rec.get('ipr_accession')
+        if ipr and ipr in l1_map:
+            ipr_evidence[ipr]['level3'].append({
+                'analysis': rec['analysis'],
+                'signature_accession': rec['signature_accession'],
+            })
+
+    l1 = sorted(l1_map.values(), key=lambda x: x['ipr_accession'])
+    l2 = sorted(l2_map.values(), key=lambda x: (x['analysis'] or '', x['signature_accession'] or ''))
+    l3 = sorted(l3_map.values(), key=lambda x: (x['analysis'] or '', x['signature_accession'] or ''))
+    return {
+        'protein_id': key, 'gene_id': geneid, 'db_id': db_id,
+        'found': True,
+        'level1': l1, 'level2': l2, 'level3': l3,
+        'ipr_evidence': {k: v for k, v in ipr_evidence.items() if v['level2'] or v['level3']},
+    }
+
+
+def _norm_source_ipr(value) -> str | None:
+    if not value:
+        return None
+    v = str(value).strip()
+    if not v or v == '-':
+        return None
+    return v if v.upper().startswith('IPR') else None
+
+
+def get_interproscan_matches(protein_id: str,
+                             analysis: str = '',
+                             level: str = '',
+                             limit: int = 200,
+                             offset: int = 0) -> dict:
+    """兼容旧 matches 接口，返回扁平化条目（不含坐标/score/evalue/GO/Pathway）。
+
+    新增 level 参数：L1/L2/L3/all。analysis 仍可过滤。
+    """
+    key = normalize_value(protein_id)
+    if not key:
+        raise InvalidValueError('protein_id is required')
+    analysis = str(analysis or '').strip()
+    level_filter = str(level or '').strip().upper()
     try:
         limit = max(1, min(int(limit or 200), 500))
     except (TypeError, ValueError):
@@ -697,180 +908,158 @@ def get_interproscan_matches(protein_id: str,
     except (TypeError, ValueError):
         offset = 0
 
-    geneid, db_id = _resolve_gene(key)
-    rows = _v2_rows(db_id, INTERPROSCAN_SOURCE_NAMES)
-    entries = _dict_entries('interproscan', [r[0] for r in rows])
-
+    ann = get_interproscan_annotation(key)
     items = []
-    for accession, evalue, score, _hit_rank, extra, source_name in rows:
-        ex = _parse_extra(extra)
-        analysis_name = (ex.get('database') or ex.get('analysis')
-                         or source_name)
-        if analysis and analysis != analysis_name:
+    for rec in ann.get('level1', []):
+        if level_filter and level_filter not in ('ALL', 'L1'):
             continue
-        entry = entries.get(accession)
-        class_key, class_name = _source_class(analysis_name)
-        start = ex.get('start')
-        stop = ex.get('stop')
         items.append({
-            'accession': accession,
-            'protein_accession': ex.get('protein_accession'),
-            'md5': ex.get('md5'),
-            'sequence_length': ex.get('sequence_length'),
-            'signature_accession': ex.get('signature_accession') or accession,
-            'signature_description': (entry or {}).get('name')
-            or ex.get('signature_description'),
-            'name': (entry or {}).get('name'),
-            'description': (entry or {}).get('description'),
-            'analysis': analysis_name,
-            'database': ex.get('database'),
-            'start': start,
-            'stop': stop,
-            'evalue': (evalue if evalue is not None
-                       else _to_float(ex.get('evalue', ex.get('score')))),
-            'score': score if score is not None else _to_float(ex.get('score')),
-            'match_evalue': evalue if evalue is not None else _to_float(ex.get('evalue')),
-            'match_score': score if score is not None else _to_float(ex.get('score')),
-            'status': ex.get('status'),
-            'date': ex.get('date'),
-            'interpro_accession': ex.get('ipr_id') or ex.get('interpro_accession'),
-            'interpro_description': ex.get('ipr_desc') or ex.get('interpro_description'),
-            'go_annotations': ex.get('go_annotations'),
-            'pathway_annotations': ex.get('pathway_annotations'),
-            'analysis_class': class_key,
-            'analysis_class_name': class_name,
-            'missing': entry is None,
-            'source': source_name,
+            'level': 'L1',
+            'gene_id': rec['gene_id'],
+            'ipr_accession': rec['ipr_accession'],
+            'interpro_description': rec.get('interpro_description'),
+            'analysis': 'InterPro',
+            'signature_accession': rec['ipr_accession'],
+            'signature_description': rec.get('interpro_description'),
+        })
+    for rec in ann.get('level2', []):
+        if level_filter and level_filter not in ('ALL', 'L2'):
+            continue
+        if analysis and analysis != rec.get('analysis'):
+            continue
+        items.append({
+            'level': 'L2',
+            'gene_id': rec['gene_id'],
+            'analysis': rec.get('analysis'),
+            'signature_accession': rec.get('signature_accession'),
+            'signature_description': rec.get('signature_description'),
+            'ipr_accession': rec.get('ipr_accession'),
+        })
+    for rec in ann.get('level3', []):
+        if level_filter and level_filter not in ('ALL', 'L3'):
+            continue
+        if analysis and analysis != rec.get('analysis'):
+            continue
+        items.append({
+            'level': 'L3',
+            'gene_id': rec['gene_id'],
+            'analysis': rec.get('analysis'),
+            'signature_accession': rec.get('signature_accession'),
+            'signature_description': rec.get('signature_description'),
+            'ipr_accession': rec.get('ipr_accession'),
         })
 
-    items.sort(key=lambda r: (r.get('interpro_accession') or '',
-                              r.get('analysis') or '',
-                              r.get('start') or 0))
     total = len(items)
     page = items[offset:offset + limit]
-    if total == 0:
-        return {
-            'protein_id': key,
-            'gene_id': geneid,
-            'db_id': db_id,
-            'found': False,
-            'analysis': analysis,
-            'total': 0,
-            'items': [],
-            'pagination': {'total': 0, 'limit': limit, 'offset': offset,
-                           'has_more': False},
-            'missing_reason': 'NO_INTERPROSCAN_MATCH',
-        }
     return {
         'protein_id': key,
-        'gene_id': geneid,
-        'db_id': db_id,
-        'found': True,
+        'gene_id': ann.get('gene_id'),
+        'db_id': ann.get('db_id'),
+        'found': bool(total),
         'analysis': analysis,
+        'level': level_filter or 'ALL',
         'total': total,
         'items': page,
         'pagination': {'total': total, 'limit': limit, 'offset': offset,
                        'has_more': offset + len(page) < total},
+        'missing_reason': None if total else 'NO_INTERPROSCAN_MATCH',
     }
 
 
 def get_interproscan_protein(protein_id: str) -> dict:
-    """基因/蛋白级 InterProScan 基础信息（MD5/序列长度，取自 v2.extra）。"""
+    """兼容旧 protein 端点：新分级存储不再保留 MD5/序列长度/坐标。"""
     key = normalize_value(protein_id)
     if not key:
         raise InvalidValueError('protein_id is required')
     geneid, db_id = _resolve_gene(key)
-    rows = _v2_rows(db_id, INTERPROSCAN_SOURCE_NAMES)
-    for accession, _evalue, _score, _hit_rank, extra, _source in rows:
-        ex = _parse_extra(extra)
-        if ex.get('md5') or ex.get('sequence_length'):
-            return {
-                'protein_id': key,
-                'gene_id': geneid,
-                'db_id': db_id,
-                'found': True,
-                'protein': {
-                    'protein_id': key,
-                    'md5': ex.get('md5'),
-                    'sequence_length': ex.get('sequence_length'),
-                    'sequence': ex.get('sequence'),
-                },
-            }
+    rows = _v2_rows_tiered(db_id)
     return {
         'protein_id': key,
         'gene_id': geneid,
         'db_id': db_id,
         'found': bool(rows),
         'protein': None,
-        'missing_reason': ('NO_INTERPROSCAN_PROTEIN' if not rows
-                           else 'NO_PROTEIN_LEVEL_INFO'),
+        'missing_reason': 'PROTEIN_LEVEL_INFO_NOT_STORED' if rows else 'NO_INTERPROSCAN_MATCH',
+        'note': 'InterProScan 分级存储不保留坐标/Score/E-value/MD5/序列长度。',
     }
 
 
 def get_gene_interproscan_matches(gene_id: str) -> dict:
-    """基因级 InterProScan 全部匹配（v2 + 字典，一次取全，供基因详情页坐标回填）。
+    """基因级 InterProScan 三级注释（兼容旧字段名，内容按 spec 精简）。
 
-    返回 {gene_id, found, db_id, protein_accessions, matches, total_matches, source}；
-    无匹配 found=False（正常状态，不报错）。
+    旧 matches 字段保留键名但不再提供坐标/score/evalue/GO/Pathway。
     """
     key = normalize_value(gene_id)
     if not key:
         raise InvalidValueError('gene_id is required')
-    geneid, db_id = _resolve_gene(key)
-    page = get_interproscan_matches(key, limit=500, offset=0)
-    items = list(page.get('items') or [])
-    offset = len(items)
-    while page.get('pagination', {}).get('has_more'):
-        page = get_interproscan_matches(key, limit=500, offset=offset)
-        items.extend(page.get('items') or [])
-        offset = len(items)
-    matches = [{
-        'protein_accession': it.get('protein_accession'),
-        'md5': it.get('md5'),
-        'sequence_length': it.get('sequence_length'),
-        'analysis': it.get('analysis'),
-        'signature_accession': it.get('signature_accession'),
-        'signature_description': it.get('signature_description'),
-        'start': it.get('start'),
-        'stop': it.get('stop'),
-        'score': it.get('score'),
-        'status': it.get('status'),
-        'date': it.get('date'),
-        'interpro_accession': it.get('interpro_accession'),
-        'interpro_description': it.get('interpro_description'),
-        'go_annotations': it.get('go_annotations'),
-        'pathway_annotations': it.get('pathway_annotations'),
-    } for it in items]
-    protein_accessions = sorted({it.get('protein_accession')
-                                 for it in items if it.get('protein_accession')})
+    ann = get_interproscan_annotation(key)
+    items = []
+    for rec in ann.get('level1', []):
+        items.append({
+            'level': 'L1',
+            'analysis': 'InterPro',
+            'signature_accession': rec['ipr_accession'],
+            'signature_description': rec.get('interpro_description'),
+            'interpro_accession': rec['ipr_accession'],
+            'interpro_description': rec.get('interpro_description'),
+        })
+    for rec in ann.get('level2', []):
+        items.append({
+            'level': 'L2',
+            'analysis': rec.get('analysis'),
+            'signature_accession': rec.get('signature_accession'),
+            'signature_description': rec.get('signature_description'),
+            'interpro_accession': rec.get('ipr_accession'),
+            'interpro_description': _ipr_desc_from_dict(_dict_entries('interproscan', [rec['ipr_accession']]) if rec.get('ipr_accession') else {}, rec.get('ipr_accession')),
+        })
+    for rec in ann.get('level3', []):
+        items.append({
+            'level': 'L3',
+            'analysis': rec.get('analysis'),
+            'signature_accession': rec.get('signature_accession'),
+            'signature_description': rec.get('signature_description'),
+            'interpro_accession': rec.get('ipr_accession'),
+            'interpro_description': _ipr_desc_from_dict(_dict_entries('interproscan', [rec['ipr_accession']]) if rec.get('ipr_accession') else {}, rec.get('ipr_accession')),
+        })
     return {
         'gene_id': key,
-        'found': bool(matches),
-        'db_id': db_id,
-        'protein_accessions': protein_accessions,
-        'matches': matches,
-        'total_matches': len(matches),
+        'found': ann.get('found', False),
+        'db_id': ann.get('db_id'),
+        'protein_accessions': [],
+        'level1': ann.get('level1', []),
+        'level2': ann.get('level2', []),
+        'level3': ann.get('level3', []),
+        'ipr_evidence': ann.get('ipr_evidence', {}),
+        'matches': items,
+        'total_matches': len(items),
         'source': 'gene_annotation_v2',
-        'missing_reason': None if matches else 'NO_INTERPROSCAN_MATCH',
+        'missing_reason': ann.get('missing_reason'),
     }
 
 
 def list_analyses() -> dict:
-    """InterProScan 分析来源清单（17 种来源 + 展示分类），供前端筛选下拉。"""
+    """InterProScan 分析来源清单（三级分类）。"""
     analyses = []
     for source in INTERPROSCAN_ANALYSIS_SOURCES:
-        class_key, class_name = _source_class(source)
+        level = _ipr_cfg.analysis_level(source)
         analyses.append({
             'analysis': source,
-            'class': class_name,
-            'class_key': class_key,
+            'level': level,
+            'level_name': _level_name(level),
+            'class': _level_name(level),
+            'class_key': level,
             'sources': [source],
         })
     return {
         'analyses': analyses,
         'classes': [
-            {'class': meta[0], 'name': meta[1], 'keys': sorted(meta[2])}
+            {'level': meta[0], 'name': meta[1], 'keys': list(meta[2])}
             for meta in INTERPROSCAN_ANALYSIS_CLASSES
+        ],
+        'levels': [
+            {'level': INTERPROSCAN_L1, 'name': _level_name(INTERPROSCAN_L1)},
+            {'level': INTERPROSCAN_L2, 'name': _level_name(INTERPROSCAN_L2)},
+            {'level': INTERPROSCAN_L3, 'name': _level_name(INTERPROSCAN_L3)},
         ],
         'source_count': len(INTERPROSCAN_ANALYSIS_SOURCES),
     }
@@ -909,19 +1098,23 @@ def functional_status() -> dict:
     except Exception:
         logger.warning('注释字典状态检查失败', exc_info=True)
 
+    ipr_sources = (INTERPROSCAN_L1, INTERPROSCAN_L2, INTERPROSCAN_L3,
+                   'interproscan', 'domain')
     return {
         'root': str(root),
         'debug_dir': str(debug),
         'configured': bool(str(root) and root.exists()),
         'stored': {
             'eggnog_entries': source_counts.get('eggnog', 0),
-            'interproscan_entries': (source_counts.get('interproscan', 0)
-                                     + source_counts.get('domain', 0)),
+            'interproscan_entries': sum(source_counts.get(s, 0) for s in ipr_sources),
+            'interproscan_l1_entries': source_counts.get(INTERPROSCAN_L1, 0),
+            'interproscan_l2_entries': source_counts.get(INTERPROSCAN_L2, 0),
+            'interproscan_l3_entries': source_counts.get(INTERPROSCAN_L3, 0),
             'all_sources': source_counts,
         },
         'dictionary': dictionary_info,
-        'note': ('关系与证据存于 gene_annotation_v2，描述来自 SQLite 字典；'
-                 'InterProScan Start/Stop 坐标与分析库名存于 v2.extra。'),
+        'note': ('InterProScan 采用三级 source(interpro_l1/l2/l3) 存关系，'
+                 '描述来自 SQLite 字典；不存储坐标/Score/E-value/GO/Pathway。'),
     }
 
 
@@ -1112,14 +1305,44 @@ def import_functional_annotation(species_name: str,
                 'file_count': file_count, 'rows_inserted': rows_inserted,
                 'skipped_unmapped': skipped, 'protein_ids': protein_ids}
 
-    # InterProScan
+    # InterProScan（三级体系：L1/L2/L3，source 标注；描述走 SQLite 字典）
+    from CottonOGD.server.annotations.interproscan import (
+        process_records,
+    )
     tsv_path = find_inspr_tsv(species_name)
-    xml_path = find_inspr_xml(species_name)
     if tsv_path is None:
         logger.warning('inspr tsv not found for %s', species_name)
         return {'source': 'interproscan', 'species': species_name,
                 'file_count': 0, 'rows_inserted': 0,
-                'skipped_unmapped': 0, 'protein_ids': []}
+                'skipped_unmapped': 0, 'protein_ids': [],
+                'l1_rows': 0, 'l2_rows': 0, 'l3_rows': 0}
+    file_count = 1
+    records = parse_interproscan_tsv_tiered(
+        Path(tsv_path).read_text(encoding='utf-8', errors='replace'))
+
+    # protein_accession -> genemaster.id
+    gene_id_map = {}
+    unique_keys = list({r['protein_accession'] for r in records})
+    from CottonOGD.models import GeneMaster
+    for key in unique_keys:
+        geneid, db_id = _resolve_gene(key)
+        if db_id is None:
+            skipped += 1
+            continue
+        gene_id_map[key] = db_id
+
+    replace_ids = set(gene_id_map.values())
+    stats = process_records(records, gene_id_map=gene_id_map,
+                            replace_gene_ids=replace_ids)
+    rows_inserted = stats['l1_rows'] + stats['l2_rows'] + stats['l3_rows']
+    protein_ids = list(gene_id_map.keys())
+    return {'source': 'interproscan', 'species': species_name,
+            'file_count': file_count, 'rows_inserted': rows_inserted,
+            'skipped_unmapped': skipped, 'protein_ids': protein_ids,
+            'l1_rows': stats['l1_rows'], 'l2_rows': stats['l2_rows'],
+            'l3_rows': stats['l3_rows'],
+            'l1_entries': stats['l1_entries'], 'l2_entries': stats['l2_entries'],
+            'l3_entries': stats['l3_entries']}
     file_count = 1
     records = parse_interproscan_tsv(
         Path(tsv_path).read_text(encoding='utf-8', errors='replace'))

@@ -257,21 +257,40 @@ def interproscan_protein(request):
 @api_view(['GET', 'POST'])
 @v1_api
 def interproscan_matches(request):
-    """基因/蛋白的 InterProScan 全部匹配（v2 + 字典，按分析库过滤 + 分页）。
+    """基因/蛋白的 InterProScan 匹配（三级体系，扁平化分页）。
 
-    GET ``?protein_id=xxx&analysis=Pfam&limit=200&offset=0``（gene_id/db_id 亦可）
-    POST ``{"protein_id":"xxx","analysis":"Pfam","limit":200,"offset":0}``
-    返回分页结构：{protein_id, gene_id, db_id, found, analysis, total, items, pagination}
+    GET ``?protein_id=xxx&analysis=Pfam&level=L2&limit=200&offset=0``
+    POST ``{"protein_id":"xxx","analysis":"Pfam","level":"L2"}``
+    - ``level``：L1（IPR 基因级）/ L2（域/家族/位点）/ L3（结构分类/辅助预测）/ 默认 ALL
+    - 响应不含坐标/Score/E-value/GO/Pathway
     """
     key = _key_input(request, 'protein_id', 'gene_id', 'db_id')
     if key in (None, ''):
         raise ValidationError('protein_id or gene_id is required')
     source = request.query_params if request.method == 'GET' else request.data
     analysis = source.get('analysis', '') or ''
+    level = source.get('level', '') or ''
     limit = source.get('limit', 200)
     offset = source.get('offset', 0)
     return ok(functional.get_interproscan_matches(
-        str(key).strip(), analysis=analysis, limit=limit, offset=offset))
+        str(key).strip(), analysis=analysis, level=level,
+        limit=limit, offset=offset))
+
+
+@api_view(['GET', 'POST'])
+@v1_api
+def interproscan_annotation(request):
+    """基因/蛋白的 InterProScan 三级注释（结构化）。
+
+    GET ``?protein_id=xxx``（gene_id/db_id 亦可）
+    返回 {found, level1:[{gene_id, ipr_accession, interpro_description}],
+          level2/level3:[{gene_id, analysis, signature_accession, signature_description, ipr_accession?}],
+          ipr_evidence:{ipr: {level2:[{analysis, signature_accession}], level3:[...]}}}
+    """
+    key = _key_input(request, 'protein_id', 'gene_id', 'db_id')
+    if key in (None, ''):
+        raise ValidationError('protein_id or gene_id is required')
+    return ok(functional.get_interproscan_annotation(str(key).strip()))
 
 
 @api_view(['GET', 'POST'])

@@ -26,6 +26,8 @@ urlpatterns = [
          name='v1_annotations_eggnog'),
     path('interproscan/protein/', views.interproscan_protein,
          name='v1_annotations_interproscan_protein'),
+    path('interproscan/annotation/', views.interproscan_annotation,
+         name='v1_annotations_interproscan_annotation'),
     path('interproscan/matches/', views.interproscan_matches,
          name='v1_annotations_interproscan_matches'),
     path('functional/status/', views.functional_status,
