@@ -73,9 +73,9 @@
         <div class="toolbar-group">
           <span class="toolbar-label">{{ t('tree_layout') }}</span>
           <el-radio-group v-model="layoutMode" size="small" @change="onLayoutChange">
-            <el-radio-button label="rect">{{ t('rectangular') }}</el-radio-button>
-            <el-radio-button label="radial">{{ t('radial') }}</el-radio-button>
-            <el-radio-button label="unrooted">{{ t('unrooted') }}</el-radio-button>
+            <el-radio-button value="rect">{{ t('rectangular') }}</el-radio-button>
+            <el-radio-button value="radial">{{ t('radial') }}</el-radio-button>
+            <el-radio-button value="unrooted">{{ t('unrooted') }}</el-radio-button>
           </el-radio-group>
         </div>
         <el-divider direction="vertical" />

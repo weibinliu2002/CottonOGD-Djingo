@@ -4,6 +4,17 @@
 
 The Snakefile only orchestrates the DAG. All commands and parsers live in
 workflow/scripts and are parameterised through config.yaml / samples.yaml.
+
+The workflow has two phases:
+
+* **analysis** — per-genome computation (QC, sequences, longest protein,
+  annotation, publish, JBrowse/BLAST) plus the cross-genome reports and the
+  per-module statistics tables. Every product is a file under `results/`.
+* **upload** — writing the analysis products into MySQL. It consumes the
+  tables produced by the analysis phase, so the final formats are plain TSV /
+  JSON with fixed headers that map one-to-one onto the Django models.
+
+Select the phase with `--config phase=analysis|upload|all` (default `all`).
 """
 
 configfile: "config.yaml"
@@ -11,33 +22,49 @@ configfile: "config.yaml"
 include: "workflow/rules/common.smk"
 
 # ---------------------------------------------------------------------------
+# Phases
+# ---------------------------------------------------------------------------
+PHASE = str(config.get("phase", "all")).lower()
+if PHASE not in ("analysis", "upload", "all"):
+    raise ValueError(f"unknown phase {PHASE!r}: expected analysis|upload|all")
+
+# ---------------------------------------------------------------------------
 # Default targets
 # ---------------------------------------------------------------------------
-_targets = []
+_analysis_targets = []
+_upload_targets = []
 _sample_ids = [s["id"] for s in SAMPLES]
 # expand() gives one QC report per enabled sample; the remaining targets are
 # conditional on module switches, so they are appended per species.
-_targets.extend(expand(
+_analysis_targets.extend(expand(
     os.path.join(RESULTS_DIR, "{species}", "qc", "qc_report.yaml"),
     species=_sample_ids,
 ))
 for _sid in _sample_ids:
     if config.get("longest", {}).get("consistency_check", True):
-        _targets.append(os.path.join(RESULTS_DIR, _sid, "longest", "longest_check.json"))
-    if config.get("upload", {}).get("enabled", True):
-        _targets.append(os.path.join(RESULTS_DIR, _sid, "upload", "upload_report.json"))
-    if config.get("phylogeny", {}).get("enabled", False):
-        _targets.append(os.path.join(RESULTS_DIR, _sid, "phylogeny", "phylogeny.done"))
+        _analysis_targets.append(os.path.join(RESULTS_DIR, _sid, "longest", "longest_check.json"))
     if module_enabled("jbrowse"):
-        _targets.append(os.path.join(RESULTS_DIR, _sid, "jbrowse", "jbrowse.done"))
+        _analysis_targets.append(os.path.join(RESULTS_DIR, _sid, "jbrowse", "jbrowse.done"))
         if module_opt("jbrowse", "tracks", True):
-            _targets.append(os.path.join(RESULTS_DIR, _sid, "jbrowse", "tracks.done"))
+            _analysis_targets.append(os.path.join(RESULTS_DIR, _sid, "jbrowse", "tracks.done"))
     if module_enabled("blast"):
-        _targets.append(os.path.join(RESULTS_DIR, _sid, "blast", "blast.done"))
-_targets.extend([
+        _analysis_targets.append(os.path.join(RESULTS_DIR, _sid, "blast", "blast.done"))
+
+_analysis_targets.extend([
     os.path.join(RESULTS_ROOT, "summary.tsv"),
     os.path.join(RESULTS_ROOT, "summary.html"),
+    os.path.join(RESULTS_ROOT, "stats", "qc_stats.tsv"),
+    os.path.join(RESULTS_ROOT, "stats", "sequence_stats.tsv"),
+    os.path.join(RESULTS_ROOT, "stats", "annotation_stats.tsv"),
+    # 注释结果按来源软链汇总（eggnog / uniprot / interproscan）。
+    os.path.join(RESULTS_ROOT, "annotation", "links.done"),
 ])
+
+if config.get("upload", {}).get("enabled", True):
+    _upload_targets.extend(
+        os.path.join(RESULTS_DIR, _sid, "upload", "upload_report.json")
+        for _sid in _sample_ids
+    )
 
 # ---------------------------------------------------------------------------
 # Rule files
@@ -46,7 +73,6 @@ include: "workflow/rules/validate.smk"
 include: "workflow/rules/sequences.smk"
 include: "workflow/rules/longest.smk"
 include: "workflow/rules/qc.smk"
-include: "workflow/rules/te_ltr.smk"
 include: "workflow/rules/annotation.smk"
 include: "workflow/rules/publish.smk"
 
@@ -79,25 +105,18 @@ if config.get("synteny", {}).get("enabled", False):
 # synteny: request every pair's synteny.json (cross-pairs plus each genome vs
 # itself) so jcvi MCscan runs by default.
 if config.get("synteny", {}).get("enabled", False):
-    for _p in _synteny_targets():
-        _targets.append(os.path.join(_pair_dir(_p), "synteny.json"))
-    # self-pairs (genome vs itself) for within-genome microsynteny lookups
-    for _gid in _self_genomes:
-        _targets.append(
-            os.path.join(_pair_dir({"source_id": _gid, "target_id": _gid}),
-                         "synteny.json")
-        )
+    _analysis_targets.extend(_synteny_json_targets)
 
 # id_map: same target set as `all_id_map` (prep metadata + nf-LO chains +
 # validation + chain index + summary), so the default run includes them.
 if config.get("id_map", {}).get("enabled", False):
-    _targets.extend(_all_id_map_targets)
+    _analysis_targets.extend(_all_id_map_targets)
 
 # meme: one independent target per species; each target reads that species'
 # pre-split iTAK FASTA files and runs its own family/subfamily groups.
 if config.get("meme", {}).get("enabled", False):
-    _targets.extend(os.path.join(RESULTS_DIR, _sid, "meme", "meme.done")
-                    for _sid in _sample_ids)
+    _analysis_targets.extend(os.path.join(RESULTS_DIR, _sid, "meme", "meme.done")
+                             for _sid in _sample_ids)
 
 if config.get("meme", {}).get("enabled", False):
     rule meme_species_all:
@@ -116,6 +135,13 @@ if config.get("phylogeny", {}).get("enabled", False):
 
 
 rule all:
-    """默认目标：所有选中物种的产物 + 批量汇总。"""
+    """默认目标：按 phase 选择分析或上传（或两者）。
+
+    显式声明 default_target —— 否则 Snakemake 会把“第一个被创建的规则”
+    当作默认目标（本 Snakefile 里 include 的规则文件先于本文件末尾的
+    `rule all` 处理），导致 `--rulegraph` 只画出其中一条分支。
+    """
+    default_target: True
     input:
-        _targets
+        _analysis_targets if PHASE in ("analysis", "all") else [],
+        _upload_targets if PHASE in ("upload", "all") else [],

@@ -43,7 +43,8 @@ PAIR_DATA = {
     'blocks': [{'block_id': 'b1', 'score': 100,
                 'source_genes': ['a1', 'a2'],
                 'target_genes': ['b1']}],
-    'figures': {'karyotype': 'data:image/png;base64,xx'},
+    'figures': {'dotplot': 'data:image/svg+xml;base64,xx',
+                 'depth': 'data:image/svg+xml;base64,yy'},
     'gene_index': {
         'a1': _gene('source', 'A01', 1, 10, 'b1', 0),
         'a2': _gene('source', 'A01', 20, 30, 'b1', 1),
@@ -87,7 +88,8 @@ class SyntenyApiTests(_SyntenyBase):
         self.assertEqual(data['source_id'], 'A')
         self.assertEqual(data['block_count'], 1)
         self.assertNotIn('blocks', data)
-        self.assertIn('karyotype', data['figures'])
+        self.assertIn('dotplot', data['figures'])
+        self.assertIn('depth', data['figures'])
 
     def test_genome_include_blocks(self):
         self.write_pair()

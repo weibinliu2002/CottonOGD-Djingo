@@ -1,18 +1,15 @@
 """workflow 的共享辅助函数。
 
 由根 Snakefile 在任何规则文件前 include；仅包含只读的
-路径/样本解析工具，真正的工作都在 workflow/scripts 里。
-"""
+路径/样本解析工具，真正的工作都在 workflow/scripts 里。"""
 import os
 import re
 import yaml
 
 BASE_DIR = os.path.abspath(config["base_dir"])
-# 结果根目录（即 results/）。跨基因组产物（summary 报表、OrthoFinder 聚合目录等）
-# 仍放在此根目录；各基因组产物统一放在 RESULTS_DIR（results/genome/）下。
+# 结果根目录（results/）：跨基因组产物放这里；按物种拆分的产物放 RESULTS_DIR。
 RESULTS_ROOT = os.path.join(BASE_DIR, config["results_dir"])
-# 单个基因组的结果目录：所有按物种拆分的产物（qc/longest/sequences/annotation/
-# publish/jbrowse/blast/upload 等）都落在这个子目录下，按功能与基因组两级归类。
+# 单个基因组的结果目录：qc/longest/sequences/annotation/publish/jbrowse 等。
 RESULTS_DIR = os.path.join(RESULTS_ROOT, "genome")
 
 
@@ -71,8 +68,7 @@ def _normalise_sample(raw):
     out["id"] = sid
     out["enabled"] = bool(raw.get("enabled", True))
     # QC metrics that already exist in MySQL can be listed here so the
-    # corresponding heavy rule is not added to the DAG. Values themselves live
-    # in metadata.yaml -> existing_qc and are copied into qc_report.yaml.
+    # corresponding heavy rule is not added to the DAG.
     out["qc_completed"] = [str(x) for x in (raw.get("qc_completed") or [])]
     for key in ("genome", "gff", "protein", "transcripts", "cds", "metadata"):
         if raw.get(key):
@@ -180,19 +176,16 @@ def resource(name, key):
 # ---------------------------------------------------------------------------
 # Legacy 结果复用
 # ---------------------------------------------------------------------------
-# eggNOG-mapper、iTAK 等重型步骤对大多数物种已在工作流外运行完成，结果保存在
-# legacy 目录下，可直接采用而无需重复计算。一条 legacy 命中需同时满足：
-#   1. 文件在 legacy 目录中存在
-#   2. 物种不在 config.yaml 的 `reuse.exclude` 列表中
-# 当 legacy 结果被采用时，对应的 run_* 规则根本不会加入 DAG，就像 qc_completed
-# 跳过昂贵的 QC 规则一样。
+# eggNOG-mapper、iTAK 等重型步骤已在工作流外跑完，结果在 legacy 目录，直接采用。
+# 命中条件：文件存在、非零字节，且物种不在 config.yaml 的 `reuse.exclude` 中。
+# 命中时对应的 run_* 规则不加入 DAG。
 
 _REUSE = config["reuse"]
 _REUSE_EXCLUDE = {str(x) for x in (_REUSE.get("exclude") or [])}
 
 
 def legacy_dir(name):
-    """返回一个 step 的 legacy 根目录，未配置则返回 "". """
+    """返回一个 step 的 legacy 根目录，未配置则返回 ""."""
     return str(_REUSE.get(name, {}).get("dir", "") or "")
 
 
@@ -200,8 +193,7 @@ def legacy_file(name, species, filename, dirnames=None):
     """返回 legacy 结果文件的绝对路径，不可复用则返回 ""。
 
     `dirnames` 提供候选物种目录名（按顺序尝试），用于布局如 iTAK 的
-    `<species>.pro` 这种在物种名后加后缀的情况。
-    """
+    `<species>.pro` 这种在物种名后加后缀的情况。"""
     root = legacy_dir(name)
     if not root or species in _REUSE_EXCLUDE:
         return ""
@@ -221,9 +213,7 @@ def has_legacy(name, species, filename):
 def legacy_flat_file(name, species, filenames):
     """返回以 flat 文件（非 per-species 子目录）存储的 legacy 结果路径。
 
-    `filenames` 按顺序尝试（最可信者优先），以便一个用不同工具重跑的步骤
-    可优先选一种变体。找不到可用文件时返回 ""，此时该步骤不复用、直接运行。
-    """
+    `filenames` 按顺序尝试（最可信者优先）。找不到可用文件时返回 ""。"""
     root = legacy_dir(name)
     if not root or species in _REUSE_EXCLUDE:
         return ""

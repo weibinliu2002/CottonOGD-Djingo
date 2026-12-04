@@ -22,7 +22,7 @@ export PYTHONPATH="${MAPPER_DIR}${PYTHONPATH:+:$PYTHONPATH}"
     --data_dir "$DATA_DIR" --temp_dir "$TEMP_DIR" --override \
     --evalue 0.001 --score 60 --pident 40 --query_cover 20 --subject_cover 20 \
     --tax_scope auto --target_orthologs all --go_evidence non-electronic \
-    --pfam_realign realign --report_orthologs --decorate_gff yes --excel \
+    --pfam_realign realign --report_orthologs --decorate_gff yes \
     -m mmseqs --output_dir "$OUTDIR" -i "$PROTEINS" -o "$PREFIX" --itype proteins
 
 for suffix in emapper.annotations emapper.hits emapper.seed_orthologs; do

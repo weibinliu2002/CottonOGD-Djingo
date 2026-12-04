@@ -68,35 +68,6 @@ def extract_accession_from_header(seqid, desc):
     return ""
 
 
-def infer_subgenome_from_name(seqid, genome_type):
-    """Infer At/Dt subgenome from chromosome name patterns.
-
-    Returns (subgenome, method, confidence).
-    subgenome: 'At', 'Dt', or 'Unassigned'
-    method: 'validated_name_rule'
-    confidence: 'high', 'medium', 'low'
-    """
-    if genome_type and genome_type.startswith("AD"):
-        # Pattern: XXX_A01 or XXX_A01 (prefix_A/D + number)
-        m = re.search(r"[_]?([AD])(\d+)$", seqid, re.IGNORECASE)
-        if m:
-            letter = m.group(1).upper()
-            sub = "At" if letter == "A" else "Dt"
-            return (sub, "validated_name_rule", "high")
-        # Pattern: chrA01, ChrA01, chromosome A01
-        m = re.search(r"([AD])\d+", seqid, re.IGNORECASE)
-        if m:
-            letter = m.group(1).upper()
-            sub = "At" if letter == "A" else "Dt"
-            return (sub, "validated_name_rule", "medium")
-    # For diploid A-genome or D-genome
-    if genome_type and re.match(r"^A\d+$", genome_type):
-        return ("At", "validated_name_rule", "high")
-    if genome_type and re.match(r"^D\d+$", genome_type):
-        return ("Dt", "validated_name_rule", "high")
-    return ("Unassigned", "unassigned", "low")
-
-
 def main():
     parser = argparse.ArgumentParser(description="Build genome registry for id_map")
     parser.add_argument("--pairs-tsv", required=True, help="Liftover pairs TSV")

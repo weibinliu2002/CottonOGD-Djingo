@@ -1,8 +1,7 @@
 """对每个基因组独立运行 MEME（输入为 iTAK 切分好的 TF/TR/激酶 FASTA）。
 
 meme_species: 输入 itak/{tf,tr,kinase}_sequence.fasta + tf_classification.txt；
-              输出 meme/meme.done（分组清单与每组 metrics 在 meme/ 下）。
-"""
+              输出 meme/meme.done（分组清单与每组 metrics 在 meme/ 下）。"""
 
 _MEME_CFG = config["meme"] or {}
 _MEME_ITAK = _MEME_CFG["itak"] or {}

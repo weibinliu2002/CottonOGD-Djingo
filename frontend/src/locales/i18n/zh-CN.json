@@ -259,7 +259,6 @@
     "fetch_sequence": "获取序列",
     "figure_depth": "深度图",
     "figure_dotplot": "点图",
-    "figure_karyotype": "核型图",
     "figures": "图像",
     "file_read_failed": "文件读取失败",
     "file_source": "文件来源",
@@ -1029,6 +1028,19 @@
     "gene_genome": "基因组序列",
     "upstream_2000": "上游 2000bp",
     "sequences": "条序列",
-    "total_length": "总长度"
+    "total_length": "总长度",
+    "enrichment_method": "富集方法",
+    "method_ora": "ORA（过表达分析）",
+    "method_gsea": "GSEA（基因集富集分析）",
+    "custom_background": "自定义背景基因",
+    "custom_background_hint": "可选。基因 ID 以空格或逗号分隔，可每行一个；留空则使用所选基因组的全部注释基因。",
+    "rank_scores": "排序分值",
+    "rank_scores_hint": "GSEA 必填。每行一对基因与分值，例如 Gh_A01G0001:2.35",
+    "rank_scores_required": "GSEA 模式必须提供排序分值",
+    "nominal_p_value": "名义 P 值",
+    "es": "ES",
+    "nes": "NES",
+    "go_enrichment_plot": "GO 富集图",
+    "enrichment_plot": "富集图"
   }
 }

@@ -621,9 +621,9 @@
             <el-table-column label="Annotation ID" width="200">
               <template #default="scope">
                 <a
-                  v-if="scope.row.annotation_id && getAnnotationUrl(scope.row.sourceType, scope.row.annotation_id)"
+                  v-if="scope.row.annotation_id && getAnnotationUrl(scope.row.analysis || scope.row.sourceType, scope.row.annotation_id)"
                   class="annotation-link"
-                  :href="getAnnotationUrl(scope.row.sourceType, scope.row.annotation_id) || undefined"
+                  :href="getAnnotationUrl(scope.row.analysis || scope.row.sourceType, scope.row.annotation_id) || undefined"
                   target="_blank"
                   rel="noopener noreferrer"
                 >{{ scope.row.annotation_id }}</a>
@@ -852,6 +852,8 @@ interface Annotation {
   interpro_accession?: string
   /** InterProScan：InterPro 描述（ipr_desc） */
   interpro_desc?: string
+  /** InterProScan 级别（L1=IPR / L2=域家族 / L3=结构分类），来自 source.level */
+  interpro_level?: string
   /** InterProScan：真实起始/终止坐标 */
   start?: number | string
   stop?: number | string
@@ -1533,29 +1535,123 @@ const annotationUrlMap: Record<string, { urlTemplate: string; label: string }> =
   }
 }
 
-// 获取注释的URL链接
+// InterProScan 成员库 source 行名（小写）-> 展示名。
+// 与后端 CottonOGD/server/annotations/interproscan/config.py 的
+// SOURCE_DISPLAY_NAMES 保持一致。
+const INTERPROSCAN_SOURCE_DISPLAY: Record<string, string> = {
+  interproscan: 'InterPro',
+  pfam: 'Pfam',
+  smart: 'SMART',
+  cdd: 'CDD',
+  panther: 'PANTHER',
+  prosite: 'PROSITE',
+  prints: 'PRINTS',
+  pirsf: 'PIRSF',
+  ncbifam: 'NCBIfam',
+  sfld: 'SFLD',
+  hamap: 'HAMAP',
+  funfam: 'FunFam',
+  pirsr: 'PIRSR',
+  'cath-gene3d': 'CATH-Gene3D',
+  superfamily: 'SUPERFAMILY',
+  'mobidb-lite': 'MobiDB-lite',
+  coils: 'Coils',
+  signalp: 'SignalP',
+  tmhmm: 'TMHMM',
+  antifam: 'AntiFam',
+  phobius: 'Phobius',
+}
+
+// InterProScan 成员库 -> 可按 ID 直接访问的链接
+// 参考 https://interpro-documentation.readthedocs.io/en/latest/databases.html
+// 2022 年起 Pfam/SMART/PANTHER/PRINTS/PIRSF/NCBIfam/HAMAP/SFLD/SUPERFAMILY
+// 等条目由 InterPro 官网托管 -> https://www.ebi.ac.uk/interpro/entry/<db>/<accession>
+// 注意 InterPro 中 SUPERFAMILY 的 canonical 是 'ssf'，PROSITE profiles 是 'profile'、
+// patterns 是 'prosite'。CDD / PROSITE / CATH-Gene3D 保留各自原生站点。
+// MobiDB-lite / COILS 无按 ID 的条目页（ID 形如 mobidb-lite/Coil），只给数据库主页。
+const MEMBER_DB_URL_MAP: Record<string, string> = {
+  // 各成员库优先用自己的官方站点；SMART/HAMAP 原生站有按 ID 直达入口
+  smart: 'http://smart.embl-heidelberg.de/smart/do_annotation.pl?BLAST=DUMMY&ACC={id}',
+  panther: 'http://www.pantherdb.org/panther/family/{id}',
+  prints: 'https://proteininformationresource.org/prints/',
+  pirsf: 'https://proteininformationresource.org/pirsf/{id}',
+  ncbifam: 'https://www.ncbi.nlm.nih.gov/protein/?term={id}',
+  hamap: 'https://hamap.expasy.org/cgi-bin/unirule/unirule_search.cgi?search={id}&context=HAMAP',
+  sfld: 'http://sfld.rbvi.ucsf.edu/archive/django/{id}',
+  // AntiFam 原生站无按 ID 页面，走 InterPro 托管条目
+  antifam: 'https://www.ebi.ac.uk/interpro/entry/antifam/{id}',
+  // Pfam 2022 起由 InterPro 托管（pfam.xfam.org 已停），无独立原生条目站
+  pfam: 'https://www.ebi.ac.uk/interpro/entry/pfam/{id}',
+  tigrfams: 'https://www.ebi.ac.uk/interpro/entry/tigrfams/{id}',
+  // SUPERFAMILY 在 InterPro 中的 canonical 是 ssf
+  superfamily: 'https://www.ebi.ac.uk/interpro/entry/ssf/{id}',
+  // PIRSR 非 InterPro entry 类型，走 PIR 主页
+  pirsr: 'https://proteininformationresource.org/pirsf/',
+  // CATH-Gene3D：原生站点按版本号检索（需去掉 G3DSA: 前缀，见 normalizeMemberDbId）
+  cath_gene3d: 'https://www.cathdb.info/search/by_text?q={id}',
+  gene3d: 'https://www.cathdb.info/search/by_text?q={id}',
+  // CDD：NCBI CDD 检索页
+  cdd: 'https://www.ncbi.nlm.nih.gov/cdd/?term={id}',
+  // PROSITE：patterns / profiles 均用 expasy 条目页
+  prosite_profiles: 'https://prosite.expasy.org/{id}',
+  prosite_patterns: 'https://prosite.expasy.org/{id}',
+  prosite: 'https://prosite.expasy.org/{id}',
+  // 无按 ID 条目页的成员库：给数据库主页
+  mobidb_lite: 'http://old.protein.bio.unipd.it/mobidblite/',
+  mobidblite: 'http://old.protein.bio.unipd.it/mobidblite/',
+  coils: 'http://www.ebi.ac.uk/interpro/entry/coils/',
+  signalp: 'http://www.ebi.ac.uk/interpro/entry/signalp_e/',
+  tmhmm: 'http://www.ebi.ac.uk/interpro/entry/tmbed/',
+  phobius: 'http://www.ebi.ac.uk/interpro/entry/phobius/',
+  funfam: 'http://www.ebi.ac.uk/interpro/entry/cathfunfam/',
+}
+
+// 部分成员库的 ID 需要预处理后才能在目标站点检索
+// CATH-Gene3D 的 accession 形如 G3DSA:1.25.40.10，CATH 站点按版本号检索
+const normalizeMemberDbId = (db: string, id: string): string =>
+  String(id || '').replace(/^G3DSA:/i, '')
+
+// 归一化成员库名：小写、去空格与连字符 -> 下划线
+const normalizeMemberDb = (db: string): string =>
+  String(db || '').trim().toLowerCase().replace(/[\s-]+/g, '_')
+
+// 获取注释的URL链接：按来源解析。InterProScan 行的 annotationType 即
+// 成员库名（analysis，如 Pfam/CATH-Gene3D/PIRSR），IPR accession 单独走 InterPro。
 const getAnnotationUrl = (annotationType: string, annotationId: string): string | null => {
+  if (!annotationId) return null
+
+  // 1) InterPro accession（IPRxxxxxx）永远走 InterPro 官方条目页
+  if (/^IPR\d{6}$/.test(annotationId)) {
+    return annotationUrlMap.InterProScan.urlTemplate.replace('{id}', annotationId)
+  }
+
+  // 2) 按成员库名（analysis）匹配
+  const key = normalizeMemberDb(annotationType)
+  if (key && MEMBER_DB_URL_MAP[key] !== undefined) {
+    const url = MEMBER_DB_URL_MAP[key]
+    if (!url) return null
+    // CATH-Gene3D accession 带 G3DSA: 前缀，检索时去掉；其它成员库原样替换
+    const targetId = (key === 'cath_gene3d' || key === 'gene3d')
+      ? normalizeMemberDbId(key, annotationId)
+      : annotationId
+    // 没有 {id} 占位符的站点（如 PIRSR 主页）直接返回原 URL
+    return url.includes('{id}')
+      ? url.replace('{id}', encodeURIComponent(targetId))
+      : url
+  }
+
+  // 3) 其它来源（UniProt / GO / KEGG / eggNOG…）走既有映射
   if (annotationUrlMap[annotationType]) {
     return annotationUrlMap[annotationType].urlTemplate.replace('{id}', annotationId)
   }
-  
-  const lowerType = annotationType.toLowerCase()
-  const matchedKey = Object.keys(annotationUrlMap).find(key => key.toLowerCase() === lowerType)
-  if (matchedKey && annotationUrlMap[matchedKey]) {
-    return annotationUrlMap[matchedKey].urlTemplate.replace('{id}', annotationId)
-  }
-  
-  for (const [key, value] of Object.entries(annotationUrlMap)) {
-    if (annotationType.includes(key) || key.includes(annotationType)) {
-      return value.urlTemplate.replace('{id}', annotationId)
-    }
-  }
-  
+  const matchedKey = Object.keys(annotationUrlMap).find(k => k.toLowerCase() === key)
+  if (matchedKey) return annotationUrlMap[matchedKey].urlTemplate.replace('{id}', annotationId)
+
+  // 4) 兜底：按 ID 格式探测（GO/KEGG/UniProt 等）
   const identifiedType = detectAnnotationType(annotationId, '')
   if (identifiedType && annotationUrlMap[identifiedType]) {
     return annotationUrlMap[identifiedType].urlTemplate.replace('{id}', annotationId)
   }
-  
   return null
 }
 
@@ -1753,10 +1849,14 @@ const processAnnotations = (geneidResult: any[]) => {
   const newAnnotations: Record<string, Annotation[]> = {}
   if (Array.isArray(geneidResult)) {
     geneidResult.forEach(item => {
-      // 优先从嵌套的source对象获取类型（如 {"name": "uniprot"} / {"name": "domain"} / {"name": "eggnog"}）
+      // 优先从嵌套的source对象获取类型（如 {"name": "uniprot"} / {"name": "pfam"} / {"name": "eggnog"}）
       let annotationSource = ''
+      let sourceLevel = ''
       if (item.source && item.source.name) {
         annotationSource = item.source.name
+      }
+      if (item.source && item.source.level) {
+        sourceLevel = String(item.source.level)
       }
       // 如果没有从source获取到，再尝试其他字段
       if (!annotationSource) {
@@ -1798,7 +1898,9 @@ const processAnnotations = (geneidResult: any[]) => {
       }
 
       // ===== 按来源归一化为统一展示类型，并提取来源特有字段 =====
-      // InterProScan：后端 source 名为 "domain"，extra.database 为具体库名（Pfam/PANTHER/MobiDB-lite/...）
+      // InterProScan：每个成员库各有一行 annotation_source（pfam/cdd/smart/...），
+      //   级别在 source.level（L1=InterPro IPR，L2=域/家族，L3=结构分类）；
+      //   extra 只保留 {"ipr": "IPR..."} 关联，无 database/ipr_desc 字段。
       // eggNOG：后端 source 名为 "eggnog"，真实 evalue/score 在 other_info，extra.query 为蛋白
       const srcLower = annotationSource.toLowerCase()
       let displayType = annotationSource
@@ -1809,16 +1911,32 @@ const processAnnotations = (geneidResult: any[]) => {
       let evalue: number | string | undefined = otherInfo ? otherInfo.evalue : undefined
       let score: number | string | undefined = otherInfo ? otherInfo.score : undefined
 
-      if (srcLower === 'domain' || srcLower === 'interproscan' || srcLower === 'interpro') {
+      if (sourceLevel === 'L1' || sourceLevel === 'L2' || sourceLevel === 'L3') {
+        // InterProScan 系来源：source 名即成员库名
+        displayType = 'InterProScan'
+        analysisDb = INTERPROSCAN_SOURCE_DISPLAY[srcLower] || annotationSource
+        iprId = (extraObj && (extraObj.ipr || extraObj.ipr_id)) || ''
+        // L1（IPR）行：accession 本身即 IPR
+        if (!iprId && sourceLevel === 'L1' && /^IPR\d{6}$/.test(extractedAnnotationId || '')) {
+          iprId = extractedAnnotationId
+        }
+        // 具体库名作为来源标签（Pfam/SMART/CDD/PANTHER/...），保留成员库语义
+        if (sourceLevel !== 'L1' && analysisDb) displayType = analysisDb
+        // L1（IPR）行的 accession 即 IPR；L2/L3 行的 accession 是签名，
+        // IPR 只作为附加关联（interpro_accession 字段），不覆盖签名 ID
+        if (sourceLevel === 'L1' && /^IPR\d{6}$/.test(extractedAnnotationId || '')) {
+          iprId = extractedAnnotationId
+        }
+        // 注释文本：优先 InterPro 描述，其次签名描述
+        if (!annotationText) annotationText = iprDesc || inner?.name || ''
+      } else if (srcLower === 'domain' || srcLower === 'interproscan' || srcLower === 'interpro') {
+        // 兼容旧 domain 单一来源（存量数据）
         displayType = 'InterProScan'
         analysisDb = (extraObj && extraObj.database) || ''
         iprId = (extraObj && extraObj.ipr_id) || ''
         iprDesc = (extraObj && extraObj.ipr_desc) || ''
-        // 具体库名作为来源标签（Pfam/SMART/CDD/PANTHER/...），保留 17 种成员库语义
         if (analysisDb) displayType = analysisDb
-        // InterPro accession 优先作为 Annotation ID（无则用签名 accession）
         if (iprId) extractedAnnotationId = iprId
-        // 注释文本：优先 InterPro 描述，其次签名描述
         if (!annotationText) annotationText = iprDesc || inner?.name || ''
       } else if (srcLower === 'eggnog') {
         displayType = 'eggNOG'
@@ -1859,15 +1977,18 @@ const processAnnotations = (geneidResult: any[]) => {
             id: item.id,
             type: item.type,
             // 统一来源类型（eggNOG / InterProScan / UniProt / 其他），用于来源筛选
-            sourceType: srcLower === 'domain' || srcLower === 'interproscan' || srcLower === 'interpro'
+            sourceType: sourceLevel === 'L1' || sourceLevel === 'L2' || sourceLevel === 'L3'
+              || srcLower === 'domain' || srcLower === 'interproscan' || srcLower === 'interpro'
               ? 'InterProScan'
               : (srcLower === 'eggnog' ? 'eggNOG' : (srcLower === 'uniprot' ? 'UniProt' : displayType)),
             // InterProScan 具体库名（Analysis 筛选 + 结构示意图分色）
             analysis: analysisDb,
             analysisClass: analysisDb,
-            // InterPro accession / 描述
+            // InterPro accession / 描述（描述由 enrichAnnotations 从字典回填）
             interpro_accession: iprId,
             interpro_desc: iprDesc,
+            // InterProScan 级别（L1=IPR / L2=域家族 / L3=结构分类），来自 source.level
+            interpro_level: sourceLevel || undefined,
             // eggNOG 蛋白
             query: eggnogQuery,
             evalue,

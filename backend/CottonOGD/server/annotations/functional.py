@@ -1,15 +1,13 @@
 """eggNOG-mapper / InterProScan 功能注释（纯数据/解析层，无 HTTP 依赖）。
 
-统一存储架构（不新增表；source 分级标注；表只存关系，描述走 SQLite 字典）：
-- ``annotation_source``：InterProScan 新写入按三级标注为
-  ``interpro_l1``（基因整体功能/IPR）、``interpro_l2``（域/家族/位点/指纹）、
-  ``interpro_l3``（结构分类/辅助预测）；历史 ``interproscan/domain`` 兼容读取。
+统一存储架构（不新增表；表只存关系，描述走 SQLite 字典）：
+- ``annotation_source``：InterProScan 每个成员库一行（pfam/cdd/smart/...），
+  级别由 ``annotation_source.level`` 标注（L1/L2/L3）；L1（IPR）统一用
+  ``interproscan``。已退役来源（domain/unifire/interpro_l1-l3）不再读取。
 - ``gene_annotation_v2``：gene_id + annotation_entry_id + source_id + extra。
   InterProScan extra 仅保留关联关系 ``{"ipr":"IPR..."}``（有 IPR 时），
   **不存储** Start/End/Score/E-value/GO/Pathway。
-- ``annotation_entry``：source + accession + category 唯一语义；L2/L3 的
-  accession=Signature ID、category=Analysis；L1 的 accession=IPR ID、
-  category='interpro'。name/description 不作为权威存储，由字典补全。
+- ``annotation_entry``：只保留 accession + source_id；描述走 SQLite 字典。
 - SQLite 字典（interproscan.sqlite）：按 accession 提供 IPR/Signature 描述。
 
 InterProScan GO/Pathway 完全不处理（GO/KEGG 走独立注释系统）。
@@ -31,21 +29,30 @@ logger = logging.getLogger(__name__)
 
 # v2 中的来源名
 SOURCE_EGGNOG = 'eggnog'
-# InterProScan 三级 source（新写入）；历史 interproscan/domain 兼容读取
-INTERPROSCAN_L1 = 'interpro_l1'
-INTERPROSCAN_L2 = 'interpro_l2'
-INTERPROSCAN_L3 = 'interpro_l3'
-INTERPROSCAN_LEVEL_SOURCES = (INTERPROSCAN_L1, INTERPROSCAN_L2, INTERPROSCAN_L3)
-INTERPROSCAN_LEGACY_SOURCES = ('interproscan', 'domain')
-INTERPROSCAN_SOURCE_NAMES = (*INTERPROSCAN_LEVEL_SOURCES, *INTERPROSCAN_LEGACY_SOURCES)
+SOURCE_UNIPROT = 'uniprot'
+# InterProScan：每个成员库一行 annotation_source（pfam/cdd/...），
+# 级别由 annotation_source.level 标注（L1/L2/L3）；
+# L1（IPR）统一用 'interproscan'。已退役来源不再读取。
+INTERPROSCAN_L1 = 'L1'
+INTERPROSCAN_L2 = 'L2'
+INTERPROSCAN_L3 = 'L3'
+INTERPROSCAN_LEVELS = (INTERPROSCAN_L1, INTERPROSCAN_L2, INTERPROSCAN_L3)
+INTERPROSCAN_SOURCE = 'interproscan'  # L1（IPR）
 # v2 来源名 -> SQLite 字典 source
 _DICT_SOURCE = {
     'eggnog': 'eggnog',
     'interproscan': 'interproscan',
-    'domain': 'interproscan',
-    INTERPROSCAN_L1: 'interproscan',
-    INTERPROSCAN_L2: 'interproscan',
-    INTERPROSCAN_L3: 'interproscan',
+    'uniprot': 'uniprot',
+}
+
+# 逐基因组产物的三个来源（WorkFile results/genome/<物种>/annotation/<来源>/）
+WORKFILE_SOURCES = ('eggnog', 'uniprot', 'interproscan')
+
+# 每个来源在逐基因组目录下的候选文件名（按优先级）
+WORKFILE_FILES = {
+    'eggnog': ('eggnog.tsv', '{species}.emapper.annotations'),
+    'uniprot': ('Final_Annotation.tsv', 'best_hits.m8'),
+    'interproscan': ('interproscan.tsv', '{species}.tsv'),
 }
 
 # emapper.annotations 的 21 列（任务第二节字段表顺序）
@@ -133,6 +140,7 @@ def genome_output_dir(species_name: str) -> Path:
         raise ValueError('genome/species name is required')
     root = functional_root()
     candidates = [
+        root / genome_name / 'annotation',
         root / 'genome' / genome_name / 'annotation',
         debug_root() / 'interproscan' / genome_name,
         debug_root() / genome_name,
@@ -145,7 +153,40 @@ def genome_output_dir(species_name: str) -> Path:
         candidate = debug_root() / source / genome_name
         if candidate.exists():
             return candidate
-    return root / 'genome' / genome_name / 'annotation'
+    return root / genome_name / 'annotation'
+
+
+def species_annotation_dir(source: str, species_name: str) -> Path:
+    """某来源 + 某物种的逐基因组产物目录。
+
+    布局：<FUNCTIONAL_ANNOTATION_ROOT>/<物种>/annotation/<来源>/
+    （兼容 root/genome/<物种>/annotation/<来源>/ 的旧写法）。
+    """
+    source = (source or '').strip()
+    species_name = (species_name or '').strip()
+    if not source or not species_name:
+        raise ValueError('source and species name are required')
+    root = functional_root()
+    candidates = [
+        root / species_name / 'annotation' / source,
+        root / 'genome' / species_name / 'annotation' / source,
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[0]
+
+
+def find_workfile_file(source: str, species_name: str) -> Path | None:
+    """定位某物种某来源的逐基因组结果文件（按 WORKFILE_FILES 优先级）。"""
+    directory = species_annotation_dir(source, species_name)
+    if not directory.is_dir():
+        return None
+    for name in WORKFILE_FILES.get(source, ()):
+        path = directory / name.format(species=species_name)
+        if path.is_file() and path.stat().st_size:
+            return path
+    return None
 
 
 def species_output_dir(source: str, species_name: str) -> Path:
@@ -299,17 +340,94 @@ def parse_emapper_annotations(content: str, source_name: str = 'eggnog') -> list
     文件格式：首部若干 `## ...` 注释行，随后一行 `#query\t...` 表头，
     再是数据行（制表符分隔）。Description 可能含空格/`-`，必须按 tab 分列，
     不能按空格拆分；所有 `#` 开头的行跳过。空值/`-` 统一为 None。
+
+    WorkFile 逐基因组产物 `eggnog.tsv` 首行是**不带 # 的真实表头**
+    （query/seed_ortholog/...），这里同样跳过（query 列值为 'query'）。
     """
     records = []
     for line in content.splitlines():
         if not line or line.lstrip().startswith('#'):
             continue  # 文件头注释 + 表头行
         parts = line.split('\t')
+        if parts and parts[0].strip().lstrip('#') == 'query':
+            continue  # 真实表头行（WorkFile eggnog.tsv）
         row = {
             col: (parts[idx] if idx < len(parts) else '')
             for col, idx in EGGNOG_KEEP_FIELDS
         }
         records.append(eggnog_row_to_dict(row))
+    return records
+
+
+# UniProt 最终注释表（WorkFile parse_uniprot.py 产出）
+UNIPROT_TSV_COLUMNS = (
+    'Query_ID', 'UniProt_ID', 'Identity', 'E-value', 'Protein_Name',
+    'Gene_Name', 'Species', 'Full_Header', 'OX', 'PE', 'SV',
+)
+
+
+def parse_uniprot_tsv(content: str) -> list[dict]:
+    """Final_Annotation.tsv -> UniProt 命中记录。
+
+    表头可选（首行以 Query_ID 开头则按列名解析，否则按固定列序解析）。
+    空值/`-` 归 None；Identity/E-value 归 float（失败为 None）。
+    """
+    records = []
+    header = None
+    for line in content.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split('\t')
+        first = parts[0].strip()
+        if header is None and first == 'Query_ID':
+            header = [p.strip() for p in parts]
+            continue
+        if header is None:
+            header = list(UNIPROT_TSV_COLUMNS)
+        row = {name: (parts[i].strip() if i < len(parts) else '')
+               for i, name in enumerate(header)}
+        accession = row.get('UniProt_ID') or ''
+        if not accession or accession == '-':
+            continue
+        records.append({
+            'query': row.get('Query_ID') or '',
+            'accession': accession,
+            'identity': _to_float(row.get('Identity')),
+            'evalue': _to_float(row.get('E-value')),
+            'protein_name': normalize_value(row.get('Protein_Name')),
+            'gene_name': normalize_value(row.get('Gene_Name')),
+            'species': normalize_value(row.get('Species')),
+            'full_header': normalize_value(row.get('Full_Header')),
+        })
+    return records
+
+
+def parse_uniprot_m8(content: str) -> list[dict]:
+    """BLASTP m8（best_hits.m8，12 列无表头）-> UniProt 命中记录。
+
+    列：query, subject(accession), identity, alignment, mismatches, gap_open,
+    qstart, qend, tstart, tend, evalue, bitscore。
+    """
+    records = []
+    for line in content.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split('\t')
+        if len(parts) < 12:
+            continue
+        accession = parts[1].strip()
+        if not accession or accession == '-':
+            continue
+        records.append({
+            'query': parts[0].strip(),
+            'accession': accession,
+            'identity': _to_float(parts[2]),
+            'evalue': _to_float(parts[10]),
+            'protein_name': None,
+            'gene_name': None,
+            'species': None,
+            'full_header': None,
+        })
     return records
 
 
@@ -338,6 +456,8 @@ def parse_interproscan_tsv_tiered(content: str) -> list[dict]:
         if not stripped or stripped.startswith('#'):
             continue
         parts = line.split('\t')
+        if parts and parts[0].strip() in ('protein_id', 'protein accession'):
+            continue  # WorkFile interproscan.tsv 的真实表头行
         if len(parts) < 15:
             parts = parts + [''] * (15 - len(parts))
         protein = normalize_interproscan_tsv(parts[0])
@@ -548,14 +668,67 @@ def _protein_to_base(protein_id: str) -> str:
     return text
 
 
-def _resolve_gene(key) -> tuple[str | None, int | None]:
+def _species_name_candidates(species_name: str) -> list[str]:
+    """物种名候选（按优先级）。
+
+    WorkFile 的结果目录名常带流程后缀（``<genome>_1000`` 分子集、
+    ``<genome>_clean`` 清洗集），而库里的 species.name 是不带后缀的基因组名。
+    这里按「原名 -> 去 _clean -> 去 _数字 -> 两者组合」生成候选，
+    供按基因组过滤时逐个尝试。
+    """
+    base = str(species_name or '').strip()
+    if not base:
+        return []
+    out, seen = [], set()
+
+    def _add(value: str) -> None:
+        value = value.strip()
+        if value and value not in seen:
+            seen.add(value)
+            out.append(value)
+
+    _add(base)
+    stripped = base
+    for suffix in ('_clean',):
+        if stripped.endswith(suffix):
+            stripped = stripped[:-len(suffix)]
+            _add(stripped)
+    if '_' in stripped:
+        head, tail = stripped.rsplit('_', 1)
+        if tail.isdigit():
+            _add(head)
+    return out
+
+
+def _species_genome_id(species_name: str):
+    """物种名 -> (species.id, 命中的物种名)；找不到返回 (None, None)。
+
+    按候选名依次查 species 表，命中第一个即返回；全部落空时返回 None，
+    调用方据此**不加**基因组过滤（避免因名称不匹配导致 0 命中）。
+    """
+    from CottonOGD.models import Species_info
+
+    for candidate in _species_name_candidates(species_name):
+        row = (Species_info.objects.filter(name=candidate)
+               .values('id', 'name').first())
+        if row:
+            return row['id'], row['name']
+    return None, None
+
+
+def _resolve_gene(key, species_id=None) -> tuple[str | None, int | None]:
     """基因/蛋白/db_id 输入 -> (geneid, genemaster.id)。
 
     - 纯数字：按 genemaster.id 直取；
     - 蛋白 ID：去版本后缀后按 geneid 匹配；
+    - 转录本 ID（如 ``rna-XM_053025439.1``，WorkFile 流程的蛋白 FASTA 表头）：
+      按 transcriptmaster.transcriptid 查其 id_id（即所属基因的 genemaster.id），
+      这是 WorkFile 单基因组产物接上 genemaster 的唯一通路；
+    - ``species_id`` 给定时按基因组过滤，避免跨基因组同名 geneid 串写
+      （genemaster 唯一键是 (genome, geneid)，geneid 本身可重复）；
     - 未匹配到基因时返回 (去版本后的 geneid, None)。
     """
-    from CottonOGD.models import GeneMaster
+    from CottonOGD.models import GeneMaster, TranscriptMaster
 
     text = str(key or '').strip()
     if not text:
@@ -566,12 +739,83 @@ def _resolve_gene(key) -> tuple[str | None, int | None]:
         if row:
             return row['geneid'], row['id']
         return None, int(text)
+
+    def _gene_by_geneid(candidate):
+        qs = GeneMaster.objects.filter(geneid=candidate)
+        if species_id is not None:
+            qs = qs.filter(genome_id=species_id)
+        return qs.values('id', 'geneid').first()
+
+    def _gene_by_transcript(candidate):
+        qs = TranscriptMaster.objects.filter(transcriptid=candidate)
+        if species_id is not None:
+            qs = qs.filter(genome_id=species_id)
+        row = qs.values('id_id').first()
+        if not row:
+            return None
+        gid = GeneMaster.objects.filter(id=row['id_id']) \
+            .values('id', 'geneid').first()
+        return gid
+
     for candidate in (text, _protein_to_base(text)):
-        row = (GeneMaster.objects.filter(geneid=candidate)
-               .values('id', 'geneid').first())
+        row = _gene_by_geneid(candidate)
+        if row:
+            return row['geneid'], row['id']
+    for candidate in (text, _protein_to_base(text)):
+        row = _gene_by_transcript(candidate)
         if row:
             return row['geneid'], row['id']
     return _protein_to_base(text), None
+
+
+def _resolve_genes_bulk(keys, genome_id=None) -> dict:
+    """批量版 _resolve_gene：keys -> {key: (geneid, db_id)}。
+
+    一次性载入该基因组的 genemaster.geneid 与 transcriptmaster.transcriptid
+    映射（带 genome 过滤），避免逐条 ORM 查询；数字 id 直接按主键取。
+    """
+    from CottonOGD.models import GeneMaster, TranscriptMaster
+
+    keys = [k for k in {str(k or '').strip() for k in keys} if k]
+    out: dict[str, tuple] = {}
+    numeric = [k for k in keys if k.isdigit()]
+    if numeric:
+        for row in GeneMaster.objects.filter(id__in=[int(k) for k in numeric]) \
+                .values('id', 'geneid'):
+            out[str(row['id'])] = (row['geneid'], row['id'])
+
+    def _qs_gene():
+        qs = GeneMaster.objects.all()
+        if genome_id is not None:
+            qs = qs.filter(genome_id=genome_id)
+        return qs.values_list('geneid', 'id')
+
+    def _qs_tx():
+        qs = TranscriptMaster.objects.all()
+        if genome_id is not None:
+            qs = qs.filter(genome_id=genome_id)
+        return qs.values_list('transcriptid', 'id_id')
+
+    gene_by_id: dict = {}
+    for geneid, gid in _qs_gene():
+        gene_by_id[geneid] = gid
+    tx_by_id: dict = {}
+    for txid, gid in _qs_tx():
+        tx_by_id[txid] = gid
+
+    remaining = [k for k in keys if k not in out]
+    for key in remaining:
+        db_id = None
+        for candidate in (key, _protein_to_base(key)):
+            db_id = gene_by_id.get(candidate)
+            if db_id is None:
+                tx_gid = tx_by_id.get(candidate)
+                if tx_gid is not None:
+                    db_id = tx_gid
+            if db_id is not None:
+                break
+        out[key] = (_protein_to_base(key), db_id)
+    return out
 
 
 def _v2_rows(db_id, source_names):
@@ -695,17 +939,39 @@ def get_eggnog_annotation(protein_id: str) -> dict:
     }
 
 
-def _v2_rows_tiered(db_id, source_names=INTERPROSCAN_SOURCE_NAMES):
-    """查询某基因的 InterProScan v2 行，携带 source_name 与 entry.category。
+def _interpro_source_names() -> list[str]:
+    """InterProScan 相关 source 名。
 
-    返回 [(accession, extra, source_name, category, entry_id), ...]
+    优先读 annotation_source.level IN (L1,L2,L3) 的行；失败时回退配置映射。
     """
-    if db_id is None or not source_names:
+    names = {INTERPROSCAN_SOURCE}
+    try:
+        with connection.cursor() as cur:
+            cur.execute(
+                "SELECT name FROM annotation_source "
+                "WHERE level IN ('L1','L2','L3')")
+            names.update(r[0] for r in cur.fetchall())
+    except Exception:
+        # 迁移尚未应用时，按配置映射兜底
+        names.update(_ipr_cfg.SOURCE_LEVELS.keys())
+    return sorted(names)
+
+
+def _v2_rows_tiered(db_id, source_names=None):
+    """查询某基因的 InterProScan v2 行，携带 source_name 与 source.level。
+
+    返回 [(accession, extra, source_name, level, entry_id), ...]
+    """
+    if db_id is None:
+        return []
+    if source_names is None:
+        source_names = _interpro_source_names()
+    if not source_names:
         return []
     ph = ','.join(['%s'] * len(source_names))
     sql = (
         'SELECT ae.accession, ge.extra, s.name AS source_name, '
-        'ae.category, ae.id AS entry_id '
+        's.level, ae.id AS entry_id '
         'FROM gene_annotation_v2 ge '
         'JOIN annotation_entry ae ON ae.id = ge.annotation_entry_id '
         'JOIN annotation_source s ON s.id = ae.source_id '
@@ -723,14 +989,17 @@ def _ipr_desc_from_dict(entries: dict, ipr: str | None) -> str | None:
     return e.get('description') or e.get('name') or None
 
 
-def _level_for_source(source_name: str, category: str | None, analysis: str | None) -> str:
-    if source_name in (INTERPROSCAN_L1, INTERPROSCAN_L2, INTERPROSCAN_L3):
-        return source_name
-    # legacy interproscan/domain: 按 analysis 分类
+def _level_for_source(source_name: str, level: str | None, analysis: str | None) -> str:
+    """行级别：source.level 优先；legacy 行（level 为空）按 analysis 分类。"""
+    if level in INTERPROSCAN_LEVELS:
+        return level
+    # level 缺失的行（异常数据）：按 analysis 分类兜底
     if analysis:
         return _ipr_cfg.analysis_level(analysis)
-    if category and category.lower() == 'interpro':
-        return INTERPROSCAN_L1
+    # source 名本身也可能是成员库（pfam/cdd/...）
+    src_lvl = _ipr_cfg.source_level(source_name)
+    if src_lvl:
+        return src_lvl
     return INTERPROSCAN_L2
 
 
@@ -758,7 +1027,7 @@ def get_interproscan_annotation(protein_id: str) -> dict:
 
     # 收集需要查字典的 accession（签名 + IPR）
     accessions = []
-    for acc, extra, _src, _cat, _eid in rows:
+    for acc, extra, _src, _level, _eid in rows:
         if acc:
             accessions.append(acc)
         ex = _parse_extra(extra)
@@ -772,52 +1041,36 @@ def get_interproscan_annotation(protein_id: str) -> dict:
     l3_map = {}  # (analysis,sig,desc_key) -> record
     ipr_evidence = defaultdict(lambda: {'level2': [], 'level3': []})
 
-    for acc, extra, src, category, _eid in rows:
+    for acc, extra, src, row_level, _eid in rows:
         ex = _parse_extra(extra)
-        analysis = ex.get('database') or ex.get('analysis') or category or src
-        sig_desc = (dict_entries.get(acc) or {}).get('description') \
-            or (dict_entries.get(acc) or {}).get('name') \
+        analysis = (ex.get('database') or ex.get('analysis')
+                    or _ipr_cfg.source_display_name(src))
+        # 签名描述取成员库描述（字典 name 字段）；description 字段在旧字典中
+        # 可能是 IPR 整合描述，仅在 name 缺失时兜底
+        sig_desc = (dict_entries.get(acc) or {}).get('name') \
+            or (dict_entries.get(acc) or {}).get('description') \
             or ex.get('signature_description') or ex.get('ipr_desc')
         ipr = _norm_source_ipr(ex.get('ipr') or ex.get('ipr_id') or ex.get('interpro_accession'))
         ipr_desc = _ipr_desc_from_dict(dict_entries, ipr) or ex.get('ipr_desc') or ex.get('interpro_description')
 
-        level = _level_for_source(src, category, analysis)
+        level = _level_for_source(src, row_level, analysis)
 
-        if level == INTERPROSCAN_L1 or (src in INTERPROSCAN_LEGACY_SOURCES and ipr and acc == ipr):
-            # L1 记录：来自 L1 source，或 legacy 中 accession 本身是 IPR
+        # L1：source.level 标注为 L1 的行（IPR）
+        if ipr or str(acc or '').upper().startswith('IPR'):
             ipr_acc = ipr or (acc if str(acc).upper().startswith('IPR') else None)
-            if not ipr_acc:
-                # legacy 行无 IPR 不能升为 L1
-                pass
-            else:
-                if ipr_acc not in l1_map:
+            if level == INTERPROSCAN_L1:
+                if ipr_acc and ipr_acc not in l1_map:
                     l1_map[ipr_acc] = {
                         'gene_id': geneid,
                         'ipr_accession': ipr_acc,
                         'interpro_description': ipr_desc or sig_desc,
                     }
-                elif not l1_map[ipr_acc]['interpro_description'] and (ipr_desc or sig_desc):
+                elif ipr_acc and not l1_map[ipr_acc]['interpro_description'] and (ipr_desc or sig_desc):
                     l1_map[ipr_acc]['interpro_description'] = ipr_desc or sig_desc
-                # legacy L1 行本身不作为 L2/L3 证据
-                if src in INTERPROSCAN_LEVEL_SOURCES:
-                    continue
-                # legacy 行若同时携带 signature 信息，继续作为证据处理
-                if not analysis or not acc or str(acc).upper().startswith('IPR'):
-                    continue
+                continue
 
-        if level == INTERPROSCAN_L1 and src in INTERPROSCAN_LEVEL_SOURCES:
+        if level == INTERPROSCAN_L1:
             continue
-
-        # legacy 行：也可能贡献 L1（有 ipr）
-        if src in INTERPROSCAN_LEGACY_SOURCES and ipr:
-            if ipr not in l1_map:
-                l1_map[ipr] = {
-                    'gene_id': geneid,
-                    'ipr_accession': ipr,
-                    'interpro_description': ipr_desc,
-                }
-            elif not l1_map[ipr]['interpro_description'] and ipr_desc:
-                l1_map[ipr]['interpro_description'] = ipr_desc
 
         evidence_level = level if level in (INTERPROSCAN_L2, INTERPROSCAN_L3) else _ipr_cfg.analysis_level(analysis)
         rec = {
@@ -912,6 +1165,9 @@ def get_interproscan_matches(protein_id: str,
     items = []
     for rec in ann.get('level1', []):
         if level_filter and level_filter not in ('ALL', 'L1'):
+            continue
+        # analysis 过滤对 L1 同样生效（L1 的 analysis 恒为 'InterPro'）
+        if analysis and analysis.lower() not in ('interpro', 'interproscan'):
             continue
         items.append({
             'level': 'L1',
@@ -1075,6 +1331,7 @@ def functional_status() -> dict:
     debug = Path(getattr(settings, 'FUNCTIONAL_ANNOTATION_DEBUG_DIR', '') or '')
 
     source_counts = {}
+    level_counts = {}
     try:
         with connection.cursor() as cursor:
             cursor.execute(
@@ -1083,6 +1340,13 @@ def functional_status() -> dict:
                 'GROUP BY s.name'
             )
             source_counts = {name: count for name, count in cursor.fetchall()}
+            cursor.execute(
+                "SELECT COALESCE(s.level, ''), COUNT(*) FROM annotation_entry ae "
+                "JOIN annotation_source s ON s.id = ae.source_id "
+                "WHERE s.level IN ('L1','L2','L3') "
+                "GROUP BY s.level"
+            )
+            level_counts = {level: count for level, count in cursor.fetchall()}
     except Exception:
         logger.warning('功能注释来源统计失败', exc_info=True)
 
@@ -1098,8 +1362,8 @@ def functional_status() -> dict:
     except Exception:
         logger.warning('注释字典状态检查失败', exc_info=True)
 
-    ipr_sources = (INTERPROSCAN_L1, INTERPROSCAN_L2, INTERPROSCAN_L3,
-                   'interproscan', 'domain')
+    ipr_sources = [n for n in source_counts
+                   if n in _ipr_cfg.SOURCE_LEVELS or n == INTERPROSCAN_SOURCE]
     return {
         'root': str(root),
         'debug_dir': str(debug),
@@ -1107,13 +1371,14 @@ def functional_status() -> dict:
         'stored': {
             'eggnog_entries': source_counts.get('eggnog', 0),
             'interproscan_entries': sum(source_counts.get(s, 0) for s in ipr_sources),
-            'interproscan_l1_entries': source_counts.get(INTERPROSCAN_L1, 0),
-            'interproscan_l2_entries': source_counts.get(INTERPROSCAN_L2, 0),
-            'interproscan_l3_entries': source_counts.get(INTERPROSCAN_L3, 0),
+            'interproscan_l1_entries': level_counts.get(INTERPROSCAN_L1, 0),
+            'interproscan_l2_entries': level_counts.get(INTERPROSCAN_L2, 0),
+            'interproscan_l3_entries': level_counts.get(INTERPROSCAN_L3, 0),
             'all_sources': source_counts,
         },
         'dictionary': dictionary_info,
-        'note': ('InterProScan 采用三级 source(interpro_l1/l2/l3) 存关系，'
+        'note': ('InterProScan 各成员库一行 annotation_source（pfam/cdd/...），'
+                 '级别由 source.level 标注；entry 只存 accession；'
                  '描述来自 SQLite 字典；不存储坐标/Score/E-value/GO/Pathway。'),
     }
 
@@ -1141,10 +1406,53 @@ def _ensure_entry_id(source_id: int, accession: str) -> int | None:
         row = cursor.fetchone()
         if row:
             return row[0]
+        # 唯一键 (source_id, accession)：并发安全用 INSERT IGNORE + 回读
+        if connection.vendor == 'mysql':
+            cursor.execute(
+                'INSERT IGNORE INTO annotation_entry (accession, source_id) '
+                'VALUES (%s, %s)', [accession, source_id])
+        else:
+            cursor.execute(
+                'INSERT INTO annotation_entry (accession, source_id) '
+                'VALUES (%s, %s)', [accession, source_id])
         cursor.execute(
-            'INSERT INTO annotation_entry (accession, source_id) VALUES (%s, %s)',
-            [accession, source_id])
-        return cursor.lastrowid
+            'SELECT id FROM annotation_entry WHERE source_id = %s AND accession = %s',
+            [source_id, accession])
+        row = cursor.fetchone()
+        return row[0] if row else None
+
+
+def _ensure_entry_ids(source_id: int, accessions) -> dict:
+    """批量版 _ensure_entry_id：返回 {accession: entry_id}（INSERT IGNORE + 回读）。"""
+    uniq = sorted({a for a in accessions if a})
+    result: dict = {}
+    if not uniq:
+        return result
+    with connection.cursor() as cursor:
+        for i in range(0, len(uniq), 500):
+            chunk = uniq[i:i + 500]
+            ph = ','.join(['%s'] * len(chunk))
+            cursor.execute(
+                f'SELECT accession, id FROM annotation_entry '
+                f'WHERE source_id = %s AND accession IN ({ph})',
+                [source_id, *chunk])
+            found = {acc: int(eid) for acc, eid in cursor.fetchall()}
+            missing = [a for a in chunk if a not in found]
+            if missing:
+                if connection.vendor == 'mysql':
+                    sql = ('INSERT IGNORE INTO annotation_entry '
+                           '(accession, source_id) VALUES (%s, %s)')
+                else:
+                    sql = ('INSERT INTO annotation_entry '
+                           '(accession, source_id) VALUES (%s, %s)')
+                cursor.executemany(sql, [(a, source_id) for a in missing])
+                cursor.execute(
+                    f'SELECT accession, id FROM annotation_entry '
+                    f'WHERE source_id = %s AND accession IN ({ph})',
+                    [source_id, *chunk])
+                found = {acc: int(eid) for acc, eid in cursor.fetchall()}
+            result.update(found)
+    return result
 
 
 def _existing_pairs(source_id: int, gene_ids) -> set:
@@ -1172,10 +1480,8 @@ def _write_v2_rows(source_name: str, rows) -> int:
     if not rows:
         return 0
     source_id = _ensure_source_id(source_name)
-    entry_cache = {}
-    for _gene_id, accession, *_ in rows:
-        if accession and accession not in entry_cache:
-            entry_cache[accession] = _ensure_entry_id(source_id, accession)
+    entry_cache = _ensure_entry_ids(
+        source_id, {r[1] for r in rows if r[1]})
 
     existing = _existing_pairs(source_id, {r[0] for r in rows})
     to_insert = []
@@ -1196,6 +1502,117 @@ def _write_v2_rows(source_name: str, rows) -> int:
                 ' extra, source_id) VALUES (%s, %s, %s, %s, %s, %s, %s)',
                 to_insert)
     return len(to_insert)
+
+
+def _source_names_for(source: str) -> list[str]:
+    """来源名 -> 实际涉及的 annotation_source.name 列表。
+
+    interproscan 展开为「L1 的 interproscan + 全部成员库 source」。
+    """
+    source = (source or '').strip()
+    if source == 'interproscan':
+        return [_ipr_cfg.SOURCE_NAME] + sorted(_ipr_cfg.SOURCE_LEVELS)
+    return [source] if source else []
+
+
+def _source_ids_for_names(source_names) -> list[int]:
+    names = [n for n in (source_names or []) if n]
+    if not names:
+        return []
+    ids = []
+    with connection.cursor() as cursor:
+        for i in range(0, len(names), 500):
+            chunk = names[i:i + 500]
+            ph = ','.join(['%s'] * len(chunk))
+            cursor.execute(
+                f'SELECT id FROM annotation_source WHERE name IN ({ph})', chunk)
+            ids.extend(int(r[0]) for r in cursor.fetchall())
+    return ids
+
+
+def _delete_v2_by_source_ids(source_ids: list[int], chunk: int = 20000) -> int:
+    """按 source_id 删除 gene_annotation_v2 全部行（键集分页，避免大范围锁表）。
+
+    生产库 read_timeout=60s，只按 id 主键分页扫描，不做 MIN/MAX/DISTINCT/COUNT。
+    """
+    if not source_ids:
+        return 0
+    wanted = set(source_ids)
+    deleted = 0
+    last_id = 0
+    with connection.cursor() as cursor:
+        while True:
+            cursor.execute(
+                'SELECT id, source_id FROM gene_annotation_v2 '
+                'WHERE id > %s ORDER BY id LIMIT %s', [last_id, chunk])
+            rows = cursor.fetchall()
+            if not rows:
+                break
+            last_id = int(rows[-1][0])
+            ids = [int(r[0]) for r in rows if int(r[1]) in wanted]
+            if not ids:
+                continue
+            for i in range(0, len(ids), 5000):
+                sub = ids[i:i + 5000]
+                ph = ','.join(['%s'] * len(sub))
+                cursor.execute(
+                    f'DELETE FROM gene_annotation_v2 WHERE id IN ({ph})', sub)
+                deleted += cursor.rowcount
+    return deleted
+
+
+def _delete_v2_by_gene_ids(gene_ids: list[int], source_ids: list[int]) -> int:
+    """按 (source_id, gene_id) 删除 v2 行（单物种重建）。"""
+    if not gene_ids or not source_ids:
+        return 0
+    deleted = 0
+    ph_src = ','.join(['%s'] * len(source_ids))
+    with connection.cursor() as cursor:
+        for i in range(0, len(gene_ids), 5000):
+            chunk = gene_ids[i:i + 5000]
+            ph = ','.join(['%s'] * len(chunk))
+            cursor.execute(
+                f'DELETE FROM gene_annotation_v2 WHERE source_id IN ({ph_src}) '
+                f'AND gene_id IN ({ph})', [*source_ids, *chunk])
+            deleted += cursor.rowcount
+    return deleted
+
+
+def delete_annotation_entries(source_names) -> int:
+    """删除指定来源的 annotation_entry（v2 行清空后调用，entry 由导入重建）。"""
+    source_ids = _source_ids_for_names(source_names)
+    if not source_ids:
+        return 0
+    deleted = 0
+    ph = ','.join(['%s'] * len(source_ids))
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f'DELETE FROM annotation_entry WHERE source_id IN ({ph})', source_ids)
+        deleted = cursor.rowcount
+    return deleted
+
+
+def reset_annotation_rows(source_names, species_name: str | None = None) -> int:
+    """清空指定来源的 v2 旧行（可限定单物种）。
+
+    - species_name 给定：只删该物种基因的行（逐基因组重建用）；
+    - species_name 为 None：删该来源的全部行（全局存量治理）。
+    """
+    source_ids = _source_ids_for_names(source_names)
+    if not source_ids:
+        return 0
+    if species_name:
+        from CottonOGD.models import GeneMaster
+
+        genome_id, _ = _species_genome_id(species_name)
+        if genome_id is None:
+            logger.warning('reset skipped: species %s not found', species_name)
+            return 0
+        gene_ids = list(
+            GeneMaster.objects.filter(genome_id=genome_id)
+            .values_list('id', flat=True))
+        return _delete_v2_by_gene_ids(gene_ids, source_ids)
+    return _delete_v2_by_source_ids(source_ids)
 
 
 def _eggnog_og_ids(eggnog_ogs) -> list:
@@ -1247,25 +1664,43 @@ def _parse_rows(path) -> list:
 
 
 def import_functional_annotation(species_name: str,
-                                 source: str = 'eggnog') -> dict:
+                                 source: str = 'eggnog',
+                                 *, reset: bool = False,
+                                 dry_run: bool = False) -> dict:
     """解析某物种某来源的功能注释并写入统一存储（v2 + annotation_entry）。
 
     描述性字段不落 MySQL，由 SQLite 字典按 accession 提供；原始文件保留。
-    - eggNOG: emapper.annotations -> 每条 OG 一行 slim v2；
-      extra 仅存 query/seed_ortholog/eggNOG_OGs（文本，只存储不参与逻辑），
-      不再写 evalue/score/hit_rank（描述/分类由 eggnog 字典提供）。
-    - InterProScan: inspr6.tsv 逐行 -> 每条匹配一行 v2（extra 存 Start/Stop 等原始字段）
+    - eggNOG: 逐基因组产物（eggnog.tsv / emapper.annotations）-> 每基因一条最佳 OG；
+      extra 仅存 query/seed_ortholog/eggNOG_OGs（文本，只存储不参与逻辑）。
+    - UniProt: Final_Annotation.tsv -> 每条命中一行 v2（evalue/score 落专用列，
+      extra 仅存 query）；一个基因可保留多条命中。
+    - InterProScan: 逐行 -> L1(IPR)/L2/L3 三级 v2（extra 只存 {"ipr": ...}）。
     返回 {source, species, file_count, rows_inserted, skipped_unmapped, protein_ids}
     """
     source = (source or '').strip()
-    if source not in ('eggnog', 'interproscan'):
-        raise ValueError('source must be eggnog or interproscan')
+    if source not in WORKFILE_SOURCES:
+        raise ValueError('source must be one of %s' % (WORKFILE_SOURCES,))
     species_name = (species_name or '').strip()
     file_count = rows_inserted = skipped = 0
     protein_ids: list[str] = []
 
+    # 按基因组过滤（避免跨基因组同名 geneid 串写）；物种名在库中不存在时
+    # 退回不带过滤，保持与旧行为一致（只是可能张冠李戴，不会 0 命中）。
+    genome_id, matched_species = _species_genome_id(species_name)
+    if genome_id is None and species_name:
+        logger.warning(
+            'species %s not found in species table; gene mapping '
+            'will not be restricted to one genome', species_name)
+
+    # 重建前先清掉该物种该来源的旧行（幂等重跑不残留旧注释）
+    if reset and not dry_run:
+        removed = reset_annotation_rows(_source_names_for(source),
+                                        species_name=species_name or None)
+        logger.info('reset %s rows for %s: %s', source, species_name, removed)
+
     if source == 'eggnog':
-        path = find_emapper_annotations(species_name)
+        path = find_workfile_file('eggnog', species_name) \
+            or find_emapper_annotations(species_name)
         if path is None:
             logger.warning('eggnog annotations not found for %s', species_name)
             return {'source': 'eggnog', 'species': species_name,
@@ -1274,12 +1709,14 @@ def import_functional_annotation(species_name: str,
         file_count = 1
         records = parse_emapper_annotations(
             Path(path).read_text(encoding='utf-8', errors='replace'))
+        id_map = _resolve_genes_bulk(
+            [r.get('query') for r in records if r.get('query')], genome_id)
         v2_rows = []
         for rec in records:
             query = rec.get('query')
             if not query:
                 continue
-            geneid, db_id = _resolve_gene(query)
+            geneid, db_id = id_map.get(query) or (None, None)
             if db_id is None:
                 skipped += 1
                 continue
@@ -1300,16 +1737,54 @@ def import_functional_annotation(species_name: str,
                 best_og = ogs[0] if ogs else None
             if best_og:
                 v2_rows.append((db_id, best_og, None, None, None, extra))
-        rows_inserted = _write_v2_rows('eggnog', v2_rows)
+        rows_inserted = 0 if dry_run else _write_v2_rows('eggnog', v2_rows)
         return {'source': 'eggnog', 'species': species_name,
                 'file_count': file_count, 'rows_inserted': rows_inserted,
-                'skipped_unmapped': skipped, 'protein_ids': protein_ids}
+                'skipped_unmapped': skipped, 'protein_ids': protein_ids,
+                'file': str(path)}
+
+    if source == 'uniprot':
+        path = find_workfile_file('uniprot', species_name)
+        if path is None:
+            logger.warning('uniprot annotation not found for %s', species_name)
+            return {'source': 'uniprot', 'species': species_name,
+                    'file_count': 0, 'rows_inserted': 0,
+                    'skipped_unmapped': 0, 'protein_ids': []}
+        file_count = 1
+        content = Path(path).read_text(encoding='utf-8', errors='replace')
+        # m8 无表头且每基因只有一条 best hit；Final_Annotation.tsv 表头完整。
+        records = parse_uniprot_m8(content) if path.name == 'best_hits.m8' \
+            else parse_uniprot_tsv(content)
+        id_map = _resolve_genes_bulk(
+            [r.get('query') for r in records if r.get('query')], genome_id)
+        v2_rows = []
+        ranks: dict[int, int] = {}
+        for rec in records:
+            query = rec.get('query')
+            if not query:
+                continue
+            geneid, db_id = id_map.get(query) or (None, None)
+            if db_id is None:
+                skipped += 1
+                continue
+            protein_ids.append(query)
+            ranks[db_id] = ranks.get(db_id, 0) + 1
+            # 描述走 SQLite 字典；v2 只存关系 + E-value/Identity/命中序号
+            v2_rows.append((db_id, rec['accession'], rec.get('evalue'),
+                            rec.get('identity'), ranks[db_id],
+                            {'query': query}))
+        rows_inserted = 0 if dry_run else _write_v2_rows('uniprot', v2_rows)
+        return {'source': 'uniprot', 'species': species_name,
+                'file_count': file_count, 'rows_inserted': rows_inserted,
+                'skipped_unmapped': skipped, 'protein_ids': protein_ids,
+                'file': str(path)}
 
     # InterProScan（三级体系：L1/L2/L3，source 标注；描述走 SQLite 字典）
     from CottonOGD.server.annotations.interproscan import (
         process_records,
     )
-    tsv_path = find_inspr_tsv(species_name)
+    tsv_path = find_workfile_file('interproscan', species_name) \
+        or find_inspr_tsv(species_name)
     if tsv_path is None:
         logger.warning('inspr tsv not found for %s', species_name)
         return {'source': 'interproscan', 'species': species_name,
@@ -1320,55 +1795,31 @@ def import_functional_annotation(species_name: str,
     records = parse_interproscan_tsv_tiered(
         Path(tsv_path).read_text(encoding='utf-8', errors='replace'))
 
-    # protein_accession -> genemaster.id
+    # protein_accession -> genemaster.id（批量解析）
     gene_id_map = {}
-    unique_keys = list({r['protein_accession'] for r in records})
-    from CottonOGD.models import GeneMaster
-    for key in unique_keys:
-        geneid, db_id = _resolve_gene(key)
+    id_map = _resolve_genes_bulk(
+        {r['protein_accession'] for r in records}, genome_id)
+    for key in {r['protein_accession'] for r in records}:
+        _geneid, db_id = id_map.get(key) or (None, None)
         if db_id is None:
             skipped += 1
             continue
         gene_id_map[key] = db_id
 
     replace_ids = set(gene_id_map.values())
-    stats = process_records(records, gene_id_map=gene_id_map,
-                            replace_gene_ids=replace_ids)
+    if dry_run:
+        stats = {'l1_rows': 0, 'l2_rows': 0, 'l3_rows': 0,
+                 'l1_entries': 0, 'l2_entries': 0, 'l3_entries': 0}
+    else:
+        stats = process_records(records, gene_id_map=gene_id_map,
+                                replace_gene_ids=replace_ids)
     rows_inserted = stats['l1_rows'] + stats['l2_rows'] + stats['l3_rows']
     protein_ids = list(gene_id_map.keys())
     return {'source': 'interproscan', 'species': species_name,
             'file_count': file_count, 'rows_inserted': rows_inserted,
             'skipped_unmapped': skipped, 'protein_ids': protein_ids,
+            'file': str(tsv_path),
             'l1_rows': stats['l1_rows'], 'l2_rows': stats['l2_rows'],
             'l3_rows': stats['l3_rows'],
             'l1_entries': stats['l1_entries'], 'l2_entries': stats['l2_entries'],
             'l3_entries': stats['l3_entries']}
-    file_count = 1
-    records = parse_interproscan_tsv(
-        Path(tsv_path).read_text(encoding='utf-8', errors='replace'))
-
-    xml_dict = None
-    if xml_path is not None:
-        xml_dict = parse_interproscan_xml(
-            Path(xml_path).read_text(encoding='utf-8', errors='replace'))
-
-    v2_rows = []
-    for rec in records:
-        gene_ref = rec.get('protein_accession')
-        if not gene_ref:
-            continue
-        geneid, db_id = _resolve_gene(gene_ref)
-        if db_id is None:
-            skipped += 1
-            continue
-        accession = rec.get('signature_accession')
-        if not accession or accession == '-':
-            continue
-        protein_ids.append(gene_ref)
-        v2_rows.append((db_id, accession, _to_float(rec.get('score')),
-                        None, None, rec))
-    rows_inserted = _write_v2_rows('interproscan', v2_rows)
-    return {'source': 'interproscan', 'species': species_name,
-            'file_count': file_count, 'rows_inserted': rows_inserted,
-            'skipped_unmapped': skipped, 'protein_ids': protein_ids,
-            'xml_attached': xml_dict is not None}

@@ -565,7 +565,7 @@ interface SankeyView {
   geneCount: number
   nodes: SankeyNode[]
   links: SankeyLink[]
-  figures?: { dotplot?: string; depth?: string; karyotype?: string }
+  figures?: { dotplot?: string; depth?: string }
   /** 染色体级视图对应的 source 染色体（全基因组时为空） */
   chromosome?: string
   /** 基因模式下额外高亮的染色体对（来自查询基因所在共线性块） */
@@ -656,7 +656,7 @@ const PREFERRED_TARGET = 'G.hirsutumAD1_TM-1_ZJU_v1.1T2T'
 const hasFigures = computed(
   () =>
     !!view.value?.figures &&
-    (!!view.value.figures.dotplot || !!view.value.figures.depth || !!view.value.figures.karyotype),
+    (!!view.value.figures.dotplot || !!view.value.figures.depth),
 )
 
 /** .fai 索引按基因组缓存，避免重复检索 */

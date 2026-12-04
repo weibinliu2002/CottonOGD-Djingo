@@ -1,11 +1,7 @@
 """把序列产物发布到 backend/data/{Genome,genome}（软链优先，不覆盖真实文件）。"""
 
 rule publish:
-    """发布各类型序列到后端数据目录。
-
-    输入: validated 标记、genome、规范化 GFF、7 类序列、3 类最长序列、metadata。
-    输出: publish/manifest.json + publish.done。
-    """
+    """发布各类型序列到后端数据目录。"""
     input:
         validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
         genome=lambda w: spath(w, "genome"),

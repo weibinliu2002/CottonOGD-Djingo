@@ -19,6 +19,9 @@ HEADER = [
 ]
 
 SOURCE_MAP = {
+    # 归一化（小写、仅字母数字）的成员库名 -> annotation_source 行名，
+    # 与 backend CottonOGD/server/annotations/interproscan/config.py 对齐。
+    # InterProScan 6 改名：tigrfams→ncbifam、gene3d→CATH-Gene3D。
     "pfam": "pfam",
     "smart": "smart",
     "prositeprofiles": "prosite",
@@ -27,15 +30,32 @@ SOURCE_MAP = {
     "superfamily": "superfamily",
     "ssf": "superfamily",
     "cdd": "cdd",
-    "gene3d": "gene3d",
+    "cathgene3d": "gene3d",   # IPS6 名称；source 行仍沿用旧名 gene3d
+    "gene3d": "gene3d",       # IPS5 兼容
+    "g3dsa": "gene3d",
     "hamap": "hamap",
     "panther": "panther",
     "pirsf": "pirsf",
+    "pirsr": "pirsr",
     "sfld": "sfld",
-    "tigrfam": "tigrfams",
-    "tigrfams": "tigrfams",
+    "tigrfam": "ncbifam",     # IPS5 兼容
+    "tigrfams": "ncbifam",
+    "ncbifam": "ncbifam",
+    "ncbifamdomain": "ncbifam",
     "funfam": "funfam",
-    "ncbifam": "interproscan",
+    "mobidblite": "mobidb-lite",
+    "mobidblite1": "mobidb-lite",
+    "coils": "coils",
+    "coils2": "coils",
+    "signalp": "signalp",
+    "signalpeuk": "signalp",
+    "signalpgramnegative": "signalp",
+    "signalpgrampositive": "signalp",
+    "tmhmm": "tmhmm",
+    "deeptmhmm": "tmhmm",
+    "tmbed": "tmhmm",
+    "antifam": "antifam",
+    "phobius": "phobius",
 }
 
 

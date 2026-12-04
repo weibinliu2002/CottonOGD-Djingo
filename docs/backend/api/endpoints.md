@@ -68,6 +68,28 @@ KEGG 结果另含 `category_id`/`category_name`。返回体含 `genome`、`metho
 | `annotations/kegg/annotation/` | KEGG 注释 |
 | `annotations/kegg/enrichment/` | KEGG 通路富集（ORA/GSEA） |
 
+### 功能注释（eggNOG / InterProScan）
+
+GET/POST；定位键 `protein_id` / `gene_id` / `db_id`（`query` 兼容）。
+关系存 `gene_annotation_v2`；**所有来源的描述（name/description/category/metadata）一律来自 SQLite 字典**
+（`data/annotation_db/index/<version>/<source>.sqlite`），MySQL 侧不冗余存储。
+
+`annotation_entry` 表只存 `accession` + `source_id`（唯一键 `source_id+accession`），
+描述类列已在迁移 `0076_annotation_entry_drop_desc_columns` 物理删除：
+查条目描述必须走字典接口 `annotations/dictionary/{one,many}/`。
+
+InterProScan 每个成员库各有一行 `annotation_source`（`Pfam`/`SMART`/`CDD`/...），级别写入 `annotation_source.level`（L1/L2/L3）；L1（IPR）统一用 source `interproscan`（level='L1'）、L2=Pfam/SMART/CDD/PANTHER/PROSITE/PRINTS 等结构域、家族、位点、指纹、L3=CATH-Gene3D/SUPERFAMILY/MobiDB-lite/COILS/AntiFam 等结构分类与辅助预测。不存储 Start/End/Score/E-value/GO/Pathway；L2/L3 仅通过 `extra.ipr` 关联到同一基因的 L1，不把同基因全部证据挂到所有 IPR。已退役来源 `domain`/`unifire`/`interpro_l1`-`interpro_l3` 不再作为来源读写。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `annotations/eggnog/` | eggNOG 注释；支持批量 `protein_id` 数组 |
+| GET/POST | `annotations/interproscan/annotation/` | 三级结构：`level1`/`level2`/`level3`/`ipr_evidence` |
+| GET/POST | `annotations/interproscan/matches/` | 扁平化分页；`analysis` 过滤，`level=L1|L2|L3` 过滤 |
+| GET/POST | `annotations/interproscan/matches/gene/<gene_id>/` | 基因级三级注释（兼容旧 `matches` 字段） |
+| GET/POST | `annotations/interproscan/protein/` | 仅返回存在性（`protein: null` + `missing_reason`）；MD5/序列长度/坐标不再存储 |
+| GET/POST | `annotations/functional/analyses/` | 分析来源清单（18 种成员库）与 L1/L2/L3 级别 |
+| GET/POST | `annotations/functional/status/` | 各 source/级别条目数、字典可用性 |
+
 ## expression
 
 | 方法 | 路径 | 认证 | 参数 |

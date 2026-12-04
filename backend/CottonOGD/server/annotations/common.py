@@ -62,9 +62,26 @@ def run_ora(input_genes, gene_sets, background):
         no_plot=True,
         outdir=None,
     )
-    if enr is None or not hasattr(enr, 'results') or enr.results.empty:
+    if enr is None:
         return None
-    return enr.results
+    # gseapy 1.x：res2d = 本次查询结果（DataFrame）；results = 全部查询，
+    # 无命中时 enrich_local 返回 None，results 保持为空 list（无 .empty 属性）
+    results = getattr(enr, 'res2d', None)
+    if results is None:
+        results = getattr(enr, 'results', None)
+    if results is None:
+        return None
+    if isinstance(results, list):
+        if not results:
+            return None
+        try:
+            import pandas as pd
+            results = pd.DataFrame(results)
+        except Exception:
+            return None
+    if getattr(results, 'empty', False):
+        return None
+    return results
 
 
 def run_gsea(rank_scores, gene_sets, background=None, permutation_num=1000):

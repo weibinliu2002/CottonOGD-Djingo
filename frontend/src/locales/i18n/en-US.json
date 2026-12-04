@@ -259,7 +259,6 @@
     "fetch_sequence": "Fetch Sequence",
     "figure_depth": "Depth",
     "figure_dotplot": "Dotplot",
-    "figure_karyotype": "Karyotype",
     "figures": "Figures",
     "file_read_failed": "File read failed",
     "file_source": "File Source",
@@ -1032,6 +1031,19 @@
     "gene_genome": "Genomic",
     "upstream_2000": "Upstream 2000bp",
     "sequences": "sequences",
-    "total_length": "Total length"
+    "total_length": "Total length",
+    "enrichment_method": "Enrichment Method",
+    "method_ora": "ORA (Over-representation Analysis)",
+    "method_gsea": "GSEA (Gene Set Enrichment Analysis)",
+    "custom_background": "Custom Background Genes",
+    "custom_background_hint": "Optional. Gene IDs separated by spaces or commas, one per line. Leave empty to use all annotated genes of the selected genome.",
+    "rank_scores": "Rank Scores",
+    "rank_scores_hint": "Required for GSEA. One gene score pair per line, e.g. Gh_A01G0001:2.35",
+    "rank_scores_required": "Rank scores are required for GSEA",
+    "nominal_p_value": "Nominal p-value",
+    "es": "ES",
+    "nes": "NES",
+    "go_enrichment_plot": "GO Enrichment Plot",
+    "enrichment_plot": "Enrichment Plot"
   }
 }

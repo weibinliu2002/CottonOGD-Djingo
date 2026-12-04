@@ -1,25 +1,39 @@
 #!/usr/bin/env python3
-"""Build GO / KEGG / TE JBrowse tracks from workflow annotation outputs.
+"""Build the JBrowse annotation tracks for one genome.
 
-This adapts `backend/scripts/build_gokegg_tracks.py` (same GFF attribute format,
-sorting, bgzip/tabix and config registration) to consume the files produced by
-`workflow/scripts/annotation/parse_eggnog.py` and `workflow/scripts/te/parse_te.py`.
+Four track families are produced from the workflow's annotation outputs:
+
+* GO  (molecular_function / biological_process / cellular_component) and
+  KEGG  — built from `GOannotation.tsv` / `KOannotation.tsv` (gene level);
+* eggNOG ortholog groups — the eggNOG-mapper decorated GFF;
+* InterProScan domains — the InterProScan GFF3.
+
+Both GFFs are protein-coordinate files (seqid = protein id, coords = aa
+positions). `protein_gff_to_genomic.py` looks up each id in `genes.fixed.gff`
+and replaces the coordinates with the gene's genomic coordinates —
+eggNOG records are replaced 1:1; InterProScan is restructured
+(protein -> gene, database -> mRNA, domain -> child feature).
+
+Track registration and `config.json` writing live in
+`update_jbrowse_config.py` — this script never rewrites the config itself.
 
 GO/KEGG attribute conventions (matching the legacy SoybeanGDB R code):
   GO:   ID=<gene>;Gene ontology:0004615=<name>;...
   KEGG: ID=<gene>;Annotation=K12345:<description>,...
-TE: original EDTA attributes are preserved; only coordinate sorting/compression.
 """
 import argparse
 import gzip
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 from collections import defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from protein_gff_to_genomic import convert as convert_protein_gff  # noqa: E402
+from protein_gff_to_genomic import load_fai_order  # noqa: E402
+from update_jbrowse_config import register_gff_track  # noqa: E402
 
 NAMESPACES = ("molecular_function", "biological_process", "cellular_component")
 TRACK_NAMES = {
@@ -27,14 +41,21 @@ TRACK_NAMES = {
     "biological_process": "GO: Biological Process",
     "cellular_component": "GO: Cellular Component",
     "kegg": "KEGG Annotation",
-    "te": "TE Annotation",
+    "eggnog": "eggNOG Ortholog Groups",
+    "interproscan": "InterProScan Domains",
 }
 FINAL_NAMES = {
     "molecular_function": "{s}_molecular_function.sorted.gff.gz",
     "biological_process": "{s}_biological_process.sorted.gff.gz",
     "cellular_component": "{s}_cellular_component.sorted.gff.gz",
     "kegg": "{s}KO.sorted.gff.gz",
-    "te": "{s}_TE.sorted.gff.gz",
+    "eggnog": "{s}_eggnog.sorted.gff.gz",
+    "interproscan": "{s}_interproscan.sorted.gff.gz",
+}
+# 蛋白坐标 GFF 来源: (命令行参数名, GFF source 列, 转换模式)。
+PROTEIN_SOURCES = {
+    "eggnog": ("eggnog_gff", "eggnog", "eggnog"),
+    "interproscan": ("interproscan_gff", "interproscan", "interproscan"),
 }
 SUFFIX_RE = re.compile(r"\.(mRNA|t|p)\d+$")
 NUM_SUFFIX_RE = re.compile(r"\.\d+$")
@@ -252,35 +273,8 @@ def build_kegg_rows(kegg_annotation, genes, tx2gene, kegg_desc):
     return rows
 
 
-def sort_te_gff(src, dst, rank):
-    """External sort keeps memory bounded for large EDTA outputs."""
-    body = tempfile.NamedTemporaryFile("w", delete=False, dir=os.path.dirname(dst), suffix=".te.body")
-    try:
-        with open_text(src) as fh, body:
-            for line in fh:
-                if line.startswith("#"):
-                    continue
-                parts = line.rstrip("\n").split("\t")
-                if len(parts) < 9:
-                    continue
-                key = rank.get(parts[0], len(rank))
-                body.write(f"{key:09d}\t{int(parts[3]):012d}\t{line}")
-        sort_key = ["-k1,1n", "-k2,2n"]
-        sorted_body = body.name + ".sorted"
-        with open(body.name, "rb") as inp, open(sorted_body, "wb") as out:
-            subprocess.run(["sort", *sort_key], stdin=inp, stdout=out, check=True)
-        with open(sorted_body, "r", encoding="utf-8", errors="replace") as inp, \
-                open(dst, "w", encoding="utf-8") as out:
-            out.write("##gff-version 3\n")
-            for line in inp:
-                out.write(line.split("\t", 2)[2])
-    finally:
-        for path in (body.name, body.name + ".sorted"):
-            if os.path.exists(path):
-                os.remove(path)
-
-
 def link_file(src, jb_dir):
+    """把 track 文件（及其 .tbi）软链到 JBrowse 数据目录。"""
     os.makedirs(jb_dir, exist_ok=True)
     for suffix in ("", ".tbi"):
         s = src + suffix
@@ -294,60 +288,52 @@ def link_file(src, jb_dir):
         os.symlink(os.path.relpath(s, jb_dir), dst)
 
 
-def update_config(config_path, species, files, enable_te):
-    with open(config_path, "r", encoding="utf-8") as fh:
-        config = json.load(fh)
-    by_id = {t.get("trackId"): t for t in config.get("tracks", []) if t.get("trackId")}
+def build_protein_track(key, gff_path, args, fixed_gff, out_dir):
+    """蛋白坐标 GFF -> 基因坐标 GFF -> JBrowse track。
 
-    mapping = {key: f"{key}_annotation" for key in
-               ("molecular_function", "biological_process", "cellular_component", "kegg", "te")}
-    mapping["te"] = "TE_annotation"
-    for key, track_id in mapping.items():
-        if key not in files:
-            continue
-        if key == "te" and not enable_te:
-            continue
-        fname = files[key]
-        track = by_id.get(track_id) or {
-            "type": "FeatureTrack",
-            "trackId": track_id,
-            "name": TRACK_NAMES[key],
-            "assemblyNames": [species],
-        }
-        track["name"] = TRACK_NAMES[key]
-        track["adapter"] = {
-            "type": "Gff3TabixAdapter",
-            "gffGzLocation": {"uri": f"/jbrowse/large/{species}/{fname}", "locationType": "UriLocation"},
-            "index": {
-                "location": {"uri": f"/jbrowse/large/{species}/{fname}.tbi", "locationType": "UriLocation"},
-                "indexType": "TBI",
-            },
-        }
-        track["assemblyNames"] = [species]
-        if track_id not in by_id:
-            config.setdefault("tracks", []).append(track)
-            by_id[track_id] = track
-
-    with open(config_path, "w", encoding="utf-8") as fh:
-        json.dump(config, fh, ensure_ascii=False, indent=2)
+    返回生成的 track 文件名，失败/无数据时返回 ""。"""
+    if not gff_path or not os.path.exists(gff_path):
+        log(f"[WARN] {args.species}: {key} GFF missing: {gff_path}")
+        return ""
+    _arg_key, source_label, mode = PROTEIN_SOURCES[key]
+    rank = load_fai_order(args.fai)
+    tmp = os.path.join(out_dir, f".tmp_{args.species}_{key}.gff")
+    n, missing = convert_protein_gff(gff_path, fixed_gff, rank,
+                                     source_label, mode, tmp)
+    if missing:
+        log(f"[WARN] {args.species}: {key} {len(missing)} ids not matched")
+    if not n:
+        log(f"[WARN] {args.species}: no {key} features mapped")
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        return ""
+    gz = bgzip_and_index(tmp, args.bgzip, args.tabix)
+    fname = FINAL_NAMES[key].format(s=args.species)
+    final = os.path.join(out_dir, fname)
+    os.replace(gz, final)
+    os.replace(gz + ".tbi", final + ".tbi")
+    link_file(final, args.jbrowse_dir)
+    log(f"[OK] {args.species}: {key} track {n} features -> {fname}")
+    return fname
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Build GO/KEGG/TE JBrowse tracks")
+    ap = argparse.ArgumentParser(description="Build the JBrowse annotation tracks")
     ap.add_argument("--species", required=True)
-    ap.add_argument("--gff", required=True, help="JBrowse GFF (.gff.gz or plain)")
+    ap.add_argument("--gff", required=True,
+                    help="genes.fixed.gff（基因坐标来源 + JBrowse gene 解析）")
     ap.add_argument("--fai", required=True)
     ap.add_argument("--go-annotation", default="")
     ap.add_argument("--ko-annotation", default="")
-    ap.add_argument("--te-gff", default="")
     ap.add_argument("--go-obo", required=True)
     ap.add_argument("--kegg-desc", default="")
-    ap.add_argument("--out-dir", required=True, help="backend/data/gokegg_track")
+    ap.add_argument("--eggnog-gff", default="", help="eggNOG decorated GFF（蛋白坐标）")
+    ap.add_argument("--interproscan-gff", default="", help="InterProScan GFF3（蛋白坐标）")
+    ap.add_argument("--out-dir", required=True, help="track 文件输出目录")
     ap.add_argument("--jbrowse-dir", required=True, help="backend/static/jbrowse/data/<species>")
     ap.add_argument("--bgzip", default="bgzip")
     ap.add_argument("--tabix", default="tabix")
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--te-track", action="store_true")
     ap.add_argument("--summary", default="")
     args = ap.parse_args()
 
@@ -366,7 +352,6 @@ def main():
     kegg_desc = load_kegg_desc(args.kegg_desc)
     log(f"[INFO] {args.species}: {len(genes)} genes, {len(go_map)} GO terms")
 
-    produced = {}
     files = {}
 
     go_rows = {ns: [] for ns in NAMESPACES}
@@ -400,23 +385,26 @@ def main():
             files[key] = fname
         link_file(final, args.jbrowse_dir)
 
-    if args.te_gff and os.path.exists(args.te_gff):
-        fname = FINAL_NAMES["te"].format(s=args.species)
-        final = os.path.join(out_dir, fname)
-        if not os.path.exists(final) or args.force:
-            tmp = os.path.join(out_dir, f".tmp_{args.species}_te.gff")
-            sort_te_gff(args.te_gff, tmp, rank)
-            gz = bgzip_and_index(tmp, args.bgzip, args.tabix)
-            os.replace(gz, final)
-            os.replace(gz + ".tbi", final + ".tbi")
-        link_file(final, args.jbrowse_dir)
-        files["te"] = fname
-    elif args.te_track:
-        log(f"[WARN] TE track requested but no TE GFF for {args.species}")
+    # 蛋白坐标 GFF（eggNOG decorated GFF / InterProScan GFF3）：
+    # 按 ID 找到基因并替换为基因的基因组坐标。
+    for key in ("eggnog", "interproscan"):
+        gff_path = getattr(args, PROTEIN_SOURCES[key][0])
+        if not gff_path:
+            continue
+        fname = build_protein_track(key, gff_path, args, args.gff, out_dir)
+        if fname:
+            files[key] = fname
 
+    # config.json 由 update_jbrowse_config.py 统一维护。
     config_path = os.path.join(args.jbrowse_dir, "config.json")
     if os.path.exists(config_path):
-        update_config(config_path, args.species, files, args.te_track)
+        with open(config_path, "r", encoding="utf-8") as fh:
+            config = json.load(fh)
+        for key, fname in files.items():
+            register_gff_track(config, args.species, f"{key}_annotation",
+                               TRACK_NAMES[key], fname)
+        with open(config_path, "w", encoding="utf-8") as fh:
+            json.dump(config, fh, ensure_ascii=False, indent=2)
     else:
         log(f"[WARN] JBrowse config not found: {config_path}")
 

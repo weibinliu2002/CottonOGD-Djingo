@@ -1,11 +1,7 @@
 """GFF 预处理与序列提取。"""
 
 rule prepare_gff:
-    """规范化 GFF3：解析 seqid 别名、交换非法坐标、补 gene 行、排序并 bgzip/tabix。
-
-    输入: validated/validation.done、原始 genome FASTA、原始 GFF3。
-    输出: sequences/genes.fixed.gff(.gz/.tbi)，后续所有工具统一使用该文件。
-    """
+    """规范化 GFF3：解析 seqid 别名、交换非法坐标、补 gene 行、排序并 bgzip/tabix。"""
     input:
         done=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
         genome=lambda w: spath(w, "genome"),
@@ -38,11 +34,7 @@ rule prepare_gff:
 
 
 rule extract_sequences:
-    """从 genome + 规范化 GFF 提取 7 类序列。
-
-    输入: validated/validation.done、genome FASTA、genes.fixed.gff。
-    输出: sequences/{mrna,cdna,cds,pro,gene_genome,span20000}.fa。
-    """
+    """从 genome + 规范化 GFF 提取 7 类序列。"""
     input:
         done=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
         genome=lambda w: spath(w, "genome"),
@@ -87,11 +79,7 @@ rule extract_sequences:
 
 
 rule split_flanks:
-    """把 gffread --w-add 产物拆成上游/下游 flank。
-
-    输入: sequences/span20000.fa。
-    输出: sequences/upstream20000.fa、downstream20000.fa。
-    """
+    """把 gffread --w-add 产物拆成上游/下游 flank。"""
     input:
         span=os.path.join(RESULTS_DIR, "{species}", "sequences", "span20000.fa"),
     output:

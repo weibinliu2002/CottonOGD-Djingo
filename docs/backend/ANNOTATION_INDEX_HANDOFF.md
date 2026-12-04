@@ -16,7 +16,21 @@
 
 - 各成员库内容（PF/Pfam/SM/CDD/PANTHER/CATH-Gene3D/PROSITE/PRINTS/COILS/PIRSF/HAMAP/SFLD/AntiFam… 共 17 个成员库）仍**单独存放**在 `interproscan.sqlite` 的 accession 命名空间（accession 保留成员库命名空间，如 PF00319、PTHR19836、G3DSA:2.60.40.790）。
 - 所有 InterProScan 注释在 metadata 带 `interproscan: true` 标志，可据此识别为 InterProScan 来源（区别于仅按成员库聚合的原 domain 语义）。
-- MySQL 侧 source 名为 `interproscan`（`annotation_source` 第 17 行）；dictionary source 名与字典文件名统一为 `interproscan`，与 `domain` 重命名保持一致（`domain` 旧名已废弃）。
+- MySQL 侧改为**每个成员库一行 `annotation_source`**（Pfam/SMART/CDD/…，L1 的 IPR 用 `interproscan`），级别写在 `annotation_source.level`；旧单源 `interproscan`（第 17 行）与 `domain` 语义已变，`domain`/`unifire`/`interpro_l1`-`interpro_l3` 已退役。
+
+### InterProScan 三级存储方案（2026-12 起，取代旧 single-source + `annotation_entry.level`）
+
+| 项 | 现状 |
+|---|---|
+| `annotation_source` | 每个 InterProScan 6 成员库一行，名称用 IPS6 官方成员库名（`Pfam`/`SMART`/`CDD`/`PANTHER`/`PROSITE patterns`/`PROSITE profiles`/`PRINTS`/`PIRSF`/`PIRSR`/`NCBIFAM`/`HAMAP`/`SFLD`/`FunFam`/`CATH-Gene3D`/`SUPERFAMILY`/`MobiDB-lite`/`COILS`/`SignalP`/`TMHMM`/`AntiFam`/`Phobius`）；级别写 `annotation_source.level` = `L1`/`L2`/`L3`。L1（IPR）统一用 source `interproscan`（level=`L1`） |
+| 级别定义 | L1=基因整体功能（InterPro IPR）；L2=结构域/蛋白家族/保守位点/指纹；L3=结构分类与辅助预测（SignalP/TMHMM/AntiFam/COILS/Phobius 等） |
+| `annotation_entry` | 全表只有 `id` + `accession` + `source_id`（唯一键 `source_id+accession`）；`name`/`description`/`category`/`metadata`/`level` 列已在迁移 `0076_annotation_entry_drop_desc_columns` 物理删除，**所有来源**的描述一律走 SQLite 字典 |
+| `gene_annotation_v2` | `gene_id` + `annotation_entry_id` + `source_id` + `extra`；`extra` 仅存 `{"ipr":"IPRxxxxxx"}`（L2/L3 关联到同基因的 L1），不存坐标/Score/E-value/GO/Pathway |
+| 迁移 | `migrate_interproscan_tiers`（把 legacy `domain` 行重建到各成员库 source，键集分页流式扫描，规避 read_timeout=60s）→ `0077_interproscan_source_normalize`（删除 `interpro_l1`/`l2`/`l3` 行、IPS5→6 改名 `tigrfams`→`ncbifam`、`gene3d`→`CATH-Gene3D`、补齐成员库行并标 level）→ `set_interproscan_source_levels`（幂等保障行存在与官方描述） |
+| 代码入口 | `server/annotations/interproscan/`：`config.py`（成员库↔level 映射，唯一真源）、`parser.py`（15 列 TSV 解析，只留 6 个功能字段）、`pipeline.py`（建三级→去重→关联→入库） |
+
+一级描述来源：字典额外输出 IPR 级条目（`accession=IPRxxxxxx`，name/description=IPR 描述），
+供 L1 从 SQLite 字典解析 InterPro 描述。
 
 ## 1. 系统架构
 
@@ -24,11 +38,15 @@
 
 | 层 | 存储 | 内容 |
 |----|------|------|
-| 公共实体 + 基因关联 | MySQL | `AnnotationEntry`（source+accession 唯一）、`GeneAnnotation`（`gene_annotation_v2` 表，evalue/score/hit_rank 证据字段）、iTAK 直接用 `Family` 表（无 SQLite 字典） |
+| 公共实体 + 基因关联 | MySQL | `AnnotationEntry`（**只有 `accession` + `source_id`**，唯一键 `source_id+accession`）、`GeneAnnotation`（`gene_annotation_v2` 表，InterProScan 行 evalue/score/hit_rank 为空、`extra` 仅存 IPR 关联）、iTAK 直接用 `Family` 表（无 SQLite 字典） |
 | 描述字典 | SQLite（只读） | 4 本：`uniprot.sqlite` / `interproscan.sqlite` / `eggnog.sqlite` / `unifire.sqlite` |
 | 查询缓存 | Redis | key 含索引版本号；Redis 不可用自动回退 SQLite 直查 |
 
-**存储分离原则**：`AnnotationEntry` 只存公共实体（跨基因复用），`GeneAnnotation` 只存基因-实体关系。不复制 GO/KEGG，不把 eggNOG OG 当 OrthoFinder OG，不修改既有 OrthoFinder 结果表。
+**存储分离原则**：`AnnotationEntry` 只存公共实体（跨基因复用，**不含任何描述列**），
+`GeneAnnotation` 只存基因-实体关系。**所有来源（uniprot/eggnog/interproscan）的 name/description/
+category/metadata 一律只存 SQLite 字典**，MySQL 侧不冗余：查描述必须走
+`annotations/dictionary/{one,many}/`（或服务层 `server/annotations/dictionary.py`）。
+不复制 GO/KEGG，不把 eggNOG OG 当 OrthoFinder OG，不修改既有 OrthoFinder 结果表。
 
 ### 目录结构（路径集中在 settings，禁止绝对路径入库）
 
@@ -65,6 +83,9 @@ python scripts/import/extract_full_annotation_ids.py
 python manage.py annotation_build_index --source uniprot --version v1.0.0 [--batch-size 20000]
 python manage.py annotation_build_index --source interproscan --version v1.0.0 [--batch-size 20000]
 python manage.py annotation_build_index --source eggnog --version v1.0.0 [--batch-size 20000]
+# interproscan 额外：追加 IPR 级描述条目（accession=IPRxxxxxx，三级体系 L1 用）
+python manage.py annotation_build_index --source interproscan --version v1.0.0 \
+    --merge-json temp/interproscan_ipr_terms.json
 # 注意：构建命令只写最近一次构建的来源，需手动合并 manifest.json / build_report.json 的 sources
 
 # 3) 校验 / 统计（unifire 未构建时 validate ok=False 属预期，各字典 integrity ok 即可用）
@@ -76,6 +97,15 @@ python manage.py annotation_index_publish --version v1.0.0 --output <输出目�
 
 # 5) 安装（校验→解压→integrity→版本目录+current 切换；失败不影响现有索引；--rollback 回滚）
 python manage.py annotation_install --archive CottonOGD_annotation_v1.0.0.tar.zst
+
+# 6) InterProScan 三级迁移（生产库：每成员库一行 source + annotation_source.level）
+python manage.py migrate_interproscan_tiers --batch-size 5000   # 默认，按 gene_id 键集分页，避开 read_timeout=60s
+python manage.py migrate_interproscan_tiers --dry-run           # 只统计，不写库
+python manage.py migrate_interproscan_tiers --force             # 清空目标 source 后全量重建
+python manage.py migrate_interproscan_tiers --max-genes 1000    # 冒烟测试
+
+# 7) InterProScan 成员库 source 行保障（幂等；确保行存在并标 level/官方描述）
+python manage.py set_interproscan_source_levels --dry-run
 ```
 
 eggnog 新布局注意：`eggnog.emapper.annotations` 为**全局合并单文件**（约 1.44GB、252 万条、覆盖 256 个基因组内部ID），query 列是**内部ID**（需走 SequenceIDs 映射，与 InterProScan 同链路）；旧按基因组文件 `eggnog_annoation/eggnog/<genome>/*.emapper.annotations`（query=原始蛋白ID）仍可作备用。
@@ -120,7 +150,7 @@ eggnog 新布局注意：`eggnog.emapper.annotations` 为**全局合并单文件
 | `gene_annotation_v2.gene_id` | **genemaster.id**（数字主键），不是 species.id |
 | `orthofinder_og_gene.geneid` | 基因名字符串（带版本后缀如 `Ghir_A01G013020.1`），经 genemaster.geneid 关联时**不带后缀**，需 LIKE `基因名.%` |
 | `annotation_entry.accession`（uniprot） | UniProt accession（如 Q9M1K3） |
-| `interproscan.sqlite` accession | **保留成员库命名空间**：PF00319 / SM00432 / PTHR19836 / G3DSA:2.60.40.790 / MF_00537 等，直接取 InterProScan tsv 第 5 列；metadata 带 `interproscan: true` 标志 |
+| `interproscan.sqlite` accession | **保留成员库命名空间**：PF00319 / SM00432 / PTHR19836 / G3DSA:2.60.40.790 / MF_00537 等，直接取 InterProScan tsv 第 5 列；metadata 带 `interproscan: true` 标志；额外输出 IPR 级条目（accession=IPRxxxxxx，name/description=IPR 描述，metadata `interproscan:true`），供三级体系 L1 从字典解析 InterPro 描述 |
 | `eggnog.sqlite` accession | eggNOG OG id（去 `@tax` 后缀，如 2E4EA）；metadata 保留 query/seed_ortholog/eggNOG_OGs/evalue/score |
 | eggNOG emapper query 列 | 原始蛋白 ID（可直接入 OG）；InterProScan query 列是**内部 ID**，需经 id_map → SequenceIDs 两步转换 |
 

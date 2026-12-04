@@ -1,8 +1,7 @@
 """每个基因组的 TF/TR/激酶系统发育树（iTAK tree runner）。
 
 itak_phylogeny: 输入 validated 标记、pro.fa、iTAK 分类表；
-                输出 phylogeny/phylogeny.done。
-"""
+                输出 phylogeny/phylogeny.done。"""
 
 _PHYLO = config.get("phylogeny", {}) or {}
 
@@ -12,7 +11,7 @@ if _PHYLO.get("enabled", False):
             validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
             proteins=os.path.join(RESULTS_DIR, "{species}", "sequences", "pro.fa"),
             tf=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "tf_classification.txt"),
-            combined=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "tf_tr_kinase_with_uniprot.txt"),
+            shiu=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "shiu_classification.txt"),
         output:
             done=os.path.join(RESULTS_DIR, "{species}", "phylogeny", "phylogeny.done"),
         params:

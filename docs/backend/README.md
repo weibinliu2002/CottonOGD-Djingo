@@ -75,7 +75,8 @@ docs/backend/
 |---|---|
 | `annotations/go.py` | GO 注释 + 富集（查 MySQL `gene_go` / `go_term`） |
 | `annotations/kegg.py` | KEGG 注释 + 富集（查 MySQL `gene_kegg` / `ko_term`） |
-| `annotations/functional.py` | eggNOG / InterProScan v2 注释 |
+| `annotations/functional.py` | eggNOG / InterProScan v2 注释（三级 L1/L2/L3，成员库 source + level） |
+| `annotations/interproscan/` | InterProScan 三级流水线：`config.py` 成员库↔level 映射（真源）、`parser.py`、`pipeline.py` |
 | `annotations/dictionary.py` | SQLite 字典查询与描述补全 |
 | `annotations/gene.py` | 单基因全来源注释（原 `server/annotation_search.py`） |
 

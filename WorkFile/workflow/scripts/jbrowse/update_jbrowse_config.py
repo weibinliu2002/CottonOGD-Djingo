@@ -18,6 +18,39 @@ def set_uri(obj, uri):
         obj.setdefault("locationType", "UriLocation")
 
 
+def register_gff_track(config, species, track_id, name, filename):
+    """在 config 中注册（或更新）一个 GFF3 tabix track。
+
+    这是整个工作流里唯一写 config.json 的入口（其它脚本通过本模块调用），
+    避免多处重复实现 track/URI 逻辑。
+    """
+    by_id = {t.get("trackId"): t for t in config.get("tracks", []) if t.get("trackId")}
+    track = by_id.get(track_id) or {
+        "type": "FeatureTrack",
+        "trackId": track_id,
+        "assemblyNames": [species],
+    }
+    track["name"] = name
+    track["adapter"] = {
+        "type": "Gff3TabixAdapter",
+        "gffGzLocation": {
+            "uri": f"/jbrowse/large/{species}/{filename}",
+            "locationType": "UriLocation",
+        },
+        "index": {
+            "location": {
+                "uri": f"/jbrowse/large/{species}/{filename}.tbi",
+                "locationType": "UriLocation",
+            },
+            "indexType": "TBI",
+        },
+    }
+    track["assemblyNames"] = [species]
+    if track_id not in by_id:
+        config.setdefault("tracks", []).append(track)
+    return track
+
+
 def update(config, species, defaults):
     for assembly in config.get("assemblies", []):
         assembly["name"] = assembly.get("name") or species

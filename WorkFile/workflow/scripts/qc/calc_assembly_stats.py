@@ -64,10 +64,21 @@ def main():
               file=sys.stderr)
         return 2
 
+    # assembly-stats already reports the genome size (`total_length`) and the
+    # sequence count (`number`); expose them under explicit names so the QC
+    # report does not need a second FASTA scan or a separate genome_size.json.
+    if "total_length" in data:
+        data["genome_size"] = int(data["total_length"])
+    if "number" in data:
+        data["sequence_count"] = int(data["number"])
+
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
-    keys = ", ".join(f"{k}={data[k]}" for k in ("total_length", "number", "N50", "longest") if k in data)
+    keys = ", ".join(
+        f"{k}={data[k]}"
+        for k in ("genome_size", "sequence_count", "N50", "longest") if k in data
+    )
     print(f"[OK] assembly_stats: {keys}")
     return 0
 

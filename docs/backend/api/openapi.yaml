@@ -115,7 +115,7 @@ paths:
   /CottonOGD_api/api/v1/annotations/functional/analyses/:
     get:
       operationId: CottonOGD_api_api_v1_annotations_functional_analyses_retrieve
-      description: InterProScan 分析来源清单（17 种来源 + 展示分类），供前端筛选下拉。
+      description: InterProScan 分析来源清单（18 种来源 + L1/L2/L3 级别），供前端筛选下拉。
       tags:
       - CottonOGD_api
       security:
@@ -126,7 +126,7 @@ paths:
           description: No response body
     post:
       operationId: CottonOGD_api_api_v1_annotations_functional_analyses_create
-      description: InterProScan 分析来源清单（17 种来源 + 展示分类），供前端筛选下拉。
+      description: InterProScan 分析来源清单（18 种来源 + L1/L2/L3 级别），供前端筛选下拉。
       tags:
       - CottonOGD_api
       security:
@@ -217,7 +217,13 @@ paths:
   /CottonOGD_api/api/v1/annotations/go/enrichment/:
     get:
       operationId: CottonOGD_api_api_v1_annotations_go_enrichment_retrieve
-      description: GO 富集。
+      description: |-
+        GO 富集（本地 GMT + gseapy）。
+
+        参数：``gene_id``（必填）、``genome``（必填）、``p_value_threshold``、
+        ``category``/``go_type``（BP/MF/CC，可逗号组合，默认三类一起）、
+        ``background``（自定义背景基因）、``method``（ora/gsea）、
+        ``rank_scores``（GSEA 排序分值，``gene:score,...`` 或 JSON dict）。
       tags:
       - CottonOGD_api
       security:
@@ -228,7 +234,48 @@ paths:
           description: No response body
     post:
       operationId: CottonOGD_api_api_v1_annotations_go_enrichment_create
-      description: GO 富集。
+      description: |-
+        GO 富集（本地 GMT + gseapy）。
+
+        参数：``gene_id``（必填）、``genome``（必填）、``p_value_threshold``、
+        ``category``/``go_type``（BP/MF/CC，可逗号组合，默认三类一起）、
+        ``background``（自定义背景基因）、``method``（ora/gsea）、
+        ``rank_scores``（GSEA 排序分值，``gene:score,...`` 或 JSON dict）。
+      tags:
+      - CottonOGD_api
+      security:
+      - cookieAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /CottonOGD_api/api/v1/annotations/interproscan/annotation/:
+    get:
+      operationId: CottonOGD_api_api_v1_annotations_interproscan_annotation_retrieve
+      description: |-
+        基因/蛋白的 InterProScan 三级注释（结构化）。
+
+        GET ``?protein_id=xxx``（gene_id/db_id 亦可）
+        返回 {found, level1:[{gene_id, ipr_accession, interpro_description}],
+              level2/level3:[{gene_id, analysis, signature_accession, signature_description, ipr_accession?}],
+              ipr_evidence:{ipr: {level2:[{analysis, signature_accession}], level3:[...]}}}
+      tags:
+      - CottonOGD_api
+      security:
+      - cookieAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: CottonOGD_api_api_v1_annotations_interproscan_annotation_create
+      description: |-
+        基因/蛋白的 InterProScan 三级注释（结构化）。
+
+        GET ``?protein_id=xxx``（gene_id/db_id 亦可）
+        返回 {found, level1:[{gene_id, ipr_accession, interpro_description}],
+              level2/level3:[{gene_id, analysis, signature_accession, signature_description, ipr_accession?}],
+              ipr_evidence:{ipr: {level2:[{analysis, signature_accession}], level3:[...]}}}
       tags:
       - CottonOGD_api
       security:
@@ -241,11 +288,12 @@ paths:
     get:
       operationId: CottonOGD_api_api_v1_annotations_interproscan_matches_retrieve
       description: |-
-        基因/蛋白的 InterProScan 全部匹配（v2 + 字典，按分析库过滤 + 分页）。
+        基因/蛋白的 InterProScan 匹配（三级体系，扁平化分页）。
 
-        GET ``?protein_id=xxx&analysis=Pfam&limit=200&offset=0``（gene_id/db_id 亦可）
-        POST ``{"protein_id":"xxx","analysis":"Pfam","limit":200,"offset":0}``
-        返回分页结构：{protein_id, gene_id, db_id, found, analysis, total, items, pagination}
+        GET ``?protein_id=xxx&analysis=Pfam&level=L2&limit=200&offset=0``
+        POST ``{"protein_id":"xxx","analysis":"Pfam","level":"L2"}``
+        - ``level``：L1（IPR 基因级）/ L2（域/家族/位点）/ L3（结构分类/辅助预测）/ 默认 ALL
+        - 响应不含坐标/Score/E-value/GO/Pathway
       tags:
       - CottonOGD_api
       security:
@@ -257,11 +305,12 @@ paths:
     post:
       operationId: CottonOGD_api_api_v1_annotations_interproscan_matches_create
       description: |-
-        基因/蛋白的 InterProScan 全部匹配（v2 + 字典，按分析库过滤 + 分页）。
+        基因/蛋白的 InterProScan 匹配（三级体系，扁平化分页）。
 
-        GET ``?protein_id=xxx&analysis=Pfam&limit=200&offset=0``（gene_id/db_id 亦可）
-        POST ``{"protein_id":"xxx","analysis":"Pfam","limit":200,"offset":0}``
-        返回分页结构：{protein_id, gene_id, db_id, found, analysis, total, items, pagination}
+        GET ``?protein_id=xxx&analysis=Pfam&level=L2&limit=200&offset=0``
+        POST ``{"protein_id":"xxx","analysis":"Pfam","level":"L2"}``
+        - ``level``：L1（IPR 基因级）/ L2（域/家族/位点）/ L3（结构分类/辅助预测）/ 默认 ALL
+        - 响应不含坐标/Score/E-value/GO/Pathway
       tags:
       - CottonOGD_api
       security:
@@ -318,7 +367,7 @@ paths:
   /CottonOGD_api/api/v1/annotations/interproscan/protein/:
     get:
       operationId: CottonOGD_api_api_v1_annotations_interproscan_protein_retrieve
-      description: 基因/蛋白的 InterProScan 基础信息（MD5/序列长度，取自 v2.extra）。
+      description: 基因/蛋白的 InterProScan 存在性（三级存储不保留 MD5/序列长度/坐标）。
       tags:
       - CottonOGD_api
       security:
@@ -329,7 +378,7 @@ paths:
           description: No response body
     post:
       operationId: CottonOGD_api_api_v1_annotations_interproscan_protein_create
-      description: 基因/蛋白的 InterProScan 基础信息（MD5/序列长度，取自 v2.extra）。
+      description: 基因/蛋白的 InterProScan 存在性（三级存储不保留 MD5/序列长度/坐标）。
       tags:
       - CottonOGD_api
       security:
@@ -387,7 +436,13 @@ paths:
   /CottonOGD_api/api/v1/annotations/kegg/enrichment/:
     get:
       operationId: CottonOGD_api_api_v1_annotations_kegg_enrichment_retrieve
-      description: KEGG 富集。
+      description: |-
+        KEGG 通路富集（本地 GMT + gseapy）。
+
+        参数：``gene_id``（必填）、``genome``（必填）、``p_value_threshold``、
+        ``background``（自定义背景基因）、``method``（ora/gsea）、
+        ``rank_scores``（GSEA 排序分值）。通路基因集 = 基因->通路直接关系 ∪
+        基因->KO->通路派生关系。
       tags:
       - CottonOGD_api
       security:
@@ -398,7 +453,13 @@ paths:
           description: No response body
     post:
       operationId: CottonOGD_api_api_v1_annotations_kegg_enrichment_create
-      description: KEGG 富集。
+      description: |-
+        KEGG 通路富集（本地 GMT + gseapy）。
+
+        参数：``gene_id``（必填）、``genome``（必填）、``p_value_threshold``、
+        ``background``（自定义背景基因）、``method``（ora/gsea）、
+        ``rank_scores``（GSEA 排序分值）。通路基因集 = 基因->通路直接关系 ∪
+        基因->KO->通路派生关系。
       tags:
       - CottonOGD_api
       security:
@@ -675,6 +736,29 @@ paths:
       responses:
         '200':
           description: No response body
+  /CottonOGD_api/api/v1/conversion/example/:
+    get:
+      operationId: CottonOGD_api_api_v1_conversion_example_retrieve
+      description: GET|POST /v1/conversion/example/ — 源基因组真实示例基因与坐标。
+      tags:
+      - CottonOGD_api
+      security:
+      - cookieAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: CottonOGD_api_api_v1_conversion_example_create
+      description: GET|POST /v1/conversion/example/ — 源基因组真实示例基因与坐标。
+      tags:
+      - CottonOGD_api
+      security:
+      - cookieAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
   /CottonOGD_api/api/v1/conversion/gene-ids/:
     get:
       operationId: CottonOGD_api_api_v1_conversion_gene_ids_retrieve
@@ -725,29 +809,6 @@ paths:
     get:
       operationId: CottonOGD_api_api_v1_conversion_pairs_retrieve
       description: GET /v1/conversion/pairs/ — 可用的单链转换对与工具。
-      tags:
-      - CottonOGD_api
-      security:
-      - cookieAuth: []
-      - {}
-      responses:
-        '200':
-          description: No response body
-  /CottonOGD_api/api/v1/conversion/example/:
-    get:
-      operationId: CottonOGD_api_api_v1_conversion_example_retrieve
-      description: GET|POST /v1/conversion/example/ — 源基因组真实示例基因与坐标（有 chain 时经映射校验）。
-      tags:
-      - CottonOGD_api
-      security:
-      - cookieAuth: []
-      - {}
-      responses:
-        '200':
-          description: No response body
-    post:
-      operationId: CottonOGD_api_api_v1_conversion_example_create
-      description: GET|POST /v1/conversion/example/ — 源基因组真实示例基因与坐标（有 chain 时经映射校验）。
       tags:
       - CottonOGD_api
       security:
@@ -1205,6 +1266,18 @@ paths:
           run_mast (default true) — also run MAST and return hit positions
           threads (default 1, max 8) — MEME parallelism
           timeout (seconds, optional) — hard subprocess timeout
+      tags:
+      - CottonOGD_api
+      security:
+      - cookieAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /CottonOGD_api/api/v1/meta/database-stats/:
+    get:
+      operationId: CottonOGD_api_api_v1_meta_database_stats_retrieve
+      description: GET /v1/meta/database-stats/ — 首页数据库统计（基因组/基因/家族数）。
       tags:
       - CottonOGD_api
       security:

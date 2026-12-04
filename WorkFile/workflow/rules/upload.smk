@@ -19,18 +19,12 @@ def _upload_inputs(wildcards):
     if fa.get("enabled", True) and fa.get("interproscan", True):
         items.append(os.path.join(RESULTS_DIR, wildcards.species, "annotation", "interproscan",
                                   "interproscan.tsv"))
-    if module_enabled("te"):
-        items.append(os.path.join(RESULTS_DIR, wildcards.species, "qc", "te.json"))
     return items
 
 
 if config["upload"]["enabled"]:
     rule upload_to_db:
-        """把单物种结果写入 MySQL。
-
-        输入: qc_report、publish 标记、已启用的注释产物、metadata、genome、gff。
-        输出: upload/upload_report.json + upload.done。
-        """
+        """把单物种结果写入 MySQL。"""
         input:
             upload_files=_upload_inputs,
             metadata=lambda w: spath(w, "metadata"),

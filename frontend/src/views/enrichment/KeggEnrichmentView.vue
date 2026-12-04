@@ -47,6 +47,33 @@
           </el-select>
         </el-form-item>
         
+        <el-form-item :label="t('enrichment_method')">
+          <el-radio-group v-model="method" :disabled="isLoading">
+            <el-radio-button value="ora">{{ t('method_ora') }}</el-radio-button>
+            <el-radio-button value="gsea">{{ t('method_gsea') }}</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+
+        <el-form-item :label="t('custom_background')">
+          <el-input
+            type="textarea"
+            :rows="3"
+            v-model="background"
+            :placeholder="t('custom_background_hint')"
+            :disabled="isLoading"
+          />
+        </el-form-item>
+
+        <el-form-item v-if="method === 'gsea'" :label="t('rank_scores')">
+          <el-input
+            type="textarea"
+            :rows="6"
+            v-model="rankScores"
+            :placeholder="t('rank_scores_hint')"
+            :disabled="isLoading"
+          />
+        </el-form-item>
+
         <el-form-item>
           <el-row :gutter="20">
             <el-col :span="12">
@@ -109,6 +136,9 @@ const { t } = useI18n()
 const geneList = ref('')
 const pValueThreshold = ref(0.05)
 const qValueThreshold = ref(0.05)
+const method = ref<'ora' | 'gsea'>('ora')
+const background = ref('')
+const rankScores = ref('')
 const isLoading = ref(false)
 const router = useRouter()
 const route = useRoute()
@@ -158,12 +188,20 @@ const submitForm = async () => {
     return;
   }
 
+  if (method.value === 'gsea' && !rankScores.value.trim()) {
+    ElMessage.error(t('rank_scores_required'));
+    return;
+  }
+
   isLoading.value = true
   try {
     // 使用Pinia store存储数据
     enrichmentStore.geneList = geneList.value
     enrichmentStore.pValue = pValueThreshold.value
     enrichmentStore.qValue = qValueThreshold.value
+    enrichmentStore.method = method.value
+    enrichmentStore.background = background.value
+    enrichmentStore.rankScores = rankScores.value
     enrichmentStore.selectedGenome = selectedGenome.value
     
     // 跳转到结果页面

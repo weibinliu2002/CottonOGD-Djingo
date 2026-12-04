@@ -1,32 +1,13 @@
 """基因组共线性（jcvi gene-level MCscan）。
 
-prepare_synteny_input: 输入 longest/pro_longest.fasta + genes.fixed.gff；
-                       输出 synteny/input/{genome}.{pep,bed}。
-run_synteny: 输入两个基因组的 pep/bed；输出 {source}_to_{target}/synteny.json + 图。
+每个基因组对跑一遍 jcvi（catalog ortholog -> synteny screen），产出
+``{source}_to_{target}/synteny.json``：Sankey、blocks、base64 矢量图、gene_index。
+JSON 是与 Django API 的唯一契约，API 只读。
 
-
-For each id_map genome pair this module:
-
-  1. prepares ``{genome}.pep`` + ``{genome}.bed`` (jcvi inputs) from the
-     per-genome protein FASTA and GFF;
-  2. runs jcvi ``catalog ortholog`` (protein LAST) + ``synteny screen`` to
-     build collinearity blocks;
-  3. converts the result into a single JSON consumed by the API:
-     Sankey (chromosome flow), blocks, a base64 jcvi figure, and a gene index
-     for the microsynteny lookup.
-
-All compute is offline (jcvi lives in the backend venv). The output JSON is the
-single contract between this module and the Django ``genome_synteny`` API; the
-API only reads it.
-
-Inputs (produced by the upstream Snakemake rules; we reuse them, never copy):
-  - longest protein per gene: ``results/{genome}/longest/pro_longest.fasta``
-  - filtered gene GFF:        ``results/{genome}/sequences/genes.fixed.gff``
-  - id_map pairs TSV (``metadata/cotton_core_liftover_pairs.tsv``)
-
-``pro_longest.fasta`` holds one protein per gene, so gene ids in the BED and
-the protein FASTA line up (isoform suffix stripped by prepare_synteny_input).
-"""
+上游产物直接复用，不复制：
+  - ``results/{genome}/longest/pro_longest.fasta``（每基因最长蛋白）
+  - ``results/{genome}/sequences/genes.fixed.gff``（过滤后 GFF）
+  - ``metadata/cotton_core_liftover_pairs.tsv``（配对表）"""
 import os
 
 synteny_cfg = config["synteny"]
@@ -34,44 +15,30 @@ SYNTENY_ENABLED = synteny_cfg["enabled"]
 
 if SYNTENY_ENABLED:
     BASE = config["base_dir"]
-    RESULTS = os.path.join(BASE, config["results_dir"])
     SYNTENY_ROOT = synteny_cfg["results_dir"]
-    GENOME_DIR = config["paths"]["genome_by_species"]
     PAIRS_TSV = os.path.join(BASE, "metadata", "cotton_core_liftover_pairs.tsv")
     SYN_SCRIPTS = os.path.join(BASE, "workflow", "scripts", "synteny")
     PYTHON = synteny_cfg["python"]
     JCVI_PYTHON = synteny_cfg["jcvi_python"]
     CPUS = synteny_cfg["cpus"]
 
+
     def _read_pairs():
         import csv
         with open(PAIRS_TSV, "r", encoding="utf-8") as fh:
             return list(csv.DictReader(fh, delimiter="\t"))
 
-    def _pair_dir(p):
-        return os.path.join(SYNTENY_ROOT,
-                            f"{p['source_id']}_to_{p['target_id']}")
 
     def _synteny_targets():
-        which = synteny_cfg["pairs"]  # 'test' | 'all' | list
+        """配置要算的配对：'all' | 'test' | [(source, target), ...]。"""
+        which = synteny_cfg["pairs"]
         allp = _read_pairs()
         if which == "all":
             return allp
-        if which == "test":
-            test = synteny_cfg["test_pairs"]
-            res = []
-            for (s, t) in test:
-                for p in allp:
-                    if p["source_id"] == s and p["target_id"] == t:
-                        res.append(p)
-            return res
-        # explicit list of (source, target)
-        res = []
-        for (s, t) in which:
-            for p in allp:
-                if p["source_id"] == s and p["target_id"] == t:
-                    res.append(p)
-        return res
+        wanted = synteny_cfg["test_pairs"] if which == "test" else which
+        return [p for p in allp
+                if (p["source_id"], p["target_id"]) in wanted]
+
 
     # ------------------------------------------------------------------ rules
     rule prepare_synteny_input:
@@ -98,13 +65,9 @@ if SYNTENY_ENABLED:
 
 
     rule run_synteny:
-        """通过 jcvi 计算 MCscan 共线性块 + Sankey + 图（base64），输出 JSON。
+        """jcvi 计算 MCscan 共线性块 + Sankey + 图（base64 SVG），输出 JSON。
 
-        jcvi 的 ``catalog ortholog <a> <b>`` 期望在运行目录下扁平查找
-        ``{a}.pep/.bed`` 和 ``{b}.pep/.bed``，因此两个基因组的 .pep/.bed
-        必须共享同一目录（即 ``--pep-dir``）。jcvi 图（核型图、点图、深度图）
-        写入 ``{pair}/figures/`` 并 base64 编码进 ``synteny.json``。
-        """
+        两个基因组的 .pep/.bed 必须同目录（--pep-dir），jcvi 在其中扁平查找。"""
         input:
             s_pep=os.path.join(SYNTENY_ROOT, "input", "{source_id}.pep"),
             s_bed=os.path.join(SYNTENY_ROOT, "input", "{source_id}.bed"),
@@ -113,8 +76,6 @@ if SYNTENY_ENABLED:
         output:
             json=os.path.join(SYNTENY_ROOT, "{source_id}_to_{target_id}",
                               "synteny.json"),
-            figures=os.path.join(SYNTENY_ROOT, "{source_id}_to_{target_id}",
-                                 "figures", "karyotype.png"),
         params:
             script=os.path.join(SYN_SCRIPTS, "calc_synteny_data.py"),
             pep_dir=os.path.join(SYNTENY_ROOT, "input"),
@@ -138,30 +99,26 @@ if SYNTENY_ENABLED:
             """
 
     # ------------------------------------------------------------------ targets
-    # 不命名为 `_targets` —— 会与 Snakefile 的默认目标列表冲突（两者在 include 后
-    # 共享同一全局命名空间）。
-    _synteny_json_targets = []
-    for _p in _synteny_targets():
-        _synteny_json_targets.append(os.path.join(_pair_dir(_p), "synteny.json"))
+    # 不命名为 `_targets` —— 会与 Snakefile 的默认目标列表冲突（include 后共享
+    # 同一全局命名空间）。
+    _synteny_json_targets = [
+        os.path.join(SYNTENY_ROOT, f"{p['source_id']}_to_{p['target_id']}",
+                     "synteny.json")
+        for p in _synteny_targets()
+    ]
 
-    # 自配对：每个基因组与自身比较，以便复制/微共线性查询有预计算的 jcvi 结果。
-    # 复用同一条 run_synteny 规则，source_id == target_id，输出为
-    # <genome>_to_<genome>/synteny.json。
-    _self_genomes = sorted(
-        {gid for p in _read_pairs() for gid in (p["source_id"], p["target_id"])}
-    )
-    for _gid in _self_genomes:
-        _synteny_json_targets.append(
-            os.path.join(_pair_dir({"source_id": _gid, "target_id": _gid}),
-                         "synteny.json")
-        )
+    # 自配对：每个基因组与自身比较，供复制/微共线性查询复用预计算结果。
+    _genomes = sorted({g for p in _read_pairs()
+                       for g in (p["source_id"], p["target_id"])})
+    _synteny_json_targets += [
+        os.path.join(SYNTENY_ROOT, f"{g}_to_{g}", "synteny.json")
+        for g in _genomes
+    ]
 
-    # 去重并保留顺序（一个基因组可出现在多对中）。
     _synteny_json_targets = list(dict.fromkeys(_synteny_json_targets))
 
     if _synteny_json_targets:
         rule all_synteny:
-            """计算所有配置好的 synteny 对（jcvi MCscan -> JSON），
-            包含每个基因组与自身的比较。"""
+            """计算所有配置好的 synteny 对（jcvi MCscan -> JSON）。"""
             input:
                 _synteny_json_targets

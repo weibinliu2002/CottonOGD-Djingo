@@ -27,8 +27,8 @@ results/genome/{species}/
 ├── sequences/{mrna,cdna,cds,pro,gene_genome,span20000}.fa
 ├── sequences/{upstream20000,downstream20000}.fa
 ├── longest/{pro,cds,mrna}_longest.fasta + *.stats.json
-├── qc/{assembly_stats,genome_size,lai,busco,te}.json + qc_report.yaml/json
-├── annotation/{eggnog,itak}/...      # 默认开启；uniprot/interproscan 默认关闭
+├── qc/{assembly_stats,genome_size,lai,busco}.json + qc_report.yaml/json
+├── annotation/{eggnog,itak,uniprot,interproscan}/...   # 四个分支都逐基因组跑
 ├── publish/manifest.json
 ├── jbrowse/{jbrowse.done,tracks.json,tracks.done}
 ├── blast/blast.done
@@ -41,10 +41,9 @@ results/summary.tsv / summary.html    # 跨物种汇总
 
 | 模块 | 开关 | 默认 |
 |---|---|---|
-| 功能注释 | `modules.functional_annotation.{eggnog,itak,uniprot,interproscan}` | eggnog/itak 开，uniprot/interproscan 关 |
+| 功能注释 | `modules.functional_annotation.{eggnog,itak,uniprot,interproscan}` | 全开，均逐基因组跑 |
 | JBrowse | `modules.jbrowse.enabled` | 开 |
 | BLAST | `modules.blast.enabled` | 开 |
-| TE(EDTA) | `modules.te.enabled` | 关 |
 | 入库 | `upload.enabled` | 开（`dry_run: true`） |
 | OrthoFinder | `config.orthofinder.enabled`/`modules.orthofinder` | 关（占位） |
 | 系统发育 | `config.phylogeny.enabled` | 关 |
@@ -68,7 +67,7 @@ results/summary.tsv / summary.html    # 跨物种汇总
 ```
 
 `config.yaml -> tools` 配置全部外部工具路径（gffread、samtools、BUSCO、LTR/LAI、
-eggNOG-mapper、iTAK、InterProScan、BLAST+、jbrowse、EDTA、mmseqs 等）。
+eggNOG-mapper、iTAK、InterProScan、BLAST+、jbrowse、mmseqs 等）。
 数据库/Redis 凭据只从环境变量或 `backend/.env` 读取，不写入 `config.yaml`。
 
 ---
@@ -125,8 +124,7 @@ GFF3 在实际数据中的已知形态（`prepare_gff.py` 按此处理）：
 | `split_flanks` | `sequences/split_flanks.py` | span20000.fa → upstream/downstream |
 | `longest_protein/cds/mrna` | `longest/run_longest.py`（调用外部 `tools.longest_protein_by_gene`，默认 `/home/web/bin/longest_protein_by_gene.py`） | {pro,cds,mrna}.fa → *_longest + stats |
 | `check_longest` | `longest/check_longest_consistency.py` | 三份最长序列 → longest_check.json |
-| `calc_assembly_stats` | `qc/calc_assembly_stats.py` | genome → assembly_stats.json |
-| `calc_genome_size` | `qc/calc_genome_size.py` | assembly_stats.json → genome_size.json |
+| `calc_assembly_stats` | `qc/calc_assembly_stats.py` | genome → assembly_stats.json（含 genome_size，assembly-stats 自算，无独立 genome_size.json） |
 | `prepare_lai_genome` | `qc/prepare_lai_genome.py` | genome → genome.renamed.fa + id_map.tsv |
 | `ltr_annotation` | `qc/run_ltr.sh` | renamed.fa → rawLTR.scn/pass.list/.out |
 | `run_lai` | `qc/run_lai.sh` | LTR 产物 → *.out.LAI |
@@ -134,8 +132,6 @@ GFF3 在实际数据中的已知形态（`prepare_gff.py` 按此处理）：
 | `run_busco` | `qc/run_busco.sh` | pro_longest → busco/{species}/ |
 | `parse_busco` | `qc/parse_busco.py` | busco 结果目录 → busco.json |
 | `qc_report` | `aggregate_report.py --mode qc` | qc/*.json + metadata → qc_report.yaml/json |
-| `run_edta` | `te/run_edta.sh` | genome+cds → EDTA.TEanno.gff3/.sum |
-| `parse_te` | `te/parse_te.py` | EDTA 结果 + metadata → te.json |
 | `run_eggnog` | `annotation/run_eggnog.sh` | proteins → emapper.annotations/hits |
 | `parse_eggnog` | `annotation/parse_eggnog.py`（+ vendor `parse_eggNOG.py`/`parse_go_obofile.py`） | annotations → GO/KO/eggnog.tsv |
 | `run_itak` | `annotation/run_itak.sh`（+ `split_itak_sequences.py`） | proteins（或 legacy 分类表）→ 分类表 + tf/tr/kinase FASTA |
@@ -146,7 +142,8 @@ GFF3 在实际数据中的已知形态（`prepare_gff.py` 按此处理）：
 | `parse_interproscan` | `annotation/parse_interproscan.py` | {species}.tsv → interproscan.tsv |
 | `publish` | `publish/publish.py`（+`make_symlinks.py`） | 序列产物 → manifest.json + 后端软链 |
 | `jbrowse` | `jbrowse/add_jbrowse.sh`（+`update_jbrowse_config.py`） | publish → jbrowse.done |
-| `jbrowse_tracks` | `jbrowse/build_jbrowse_tracks.py`（+`update_jbrowse_config.py`） | GO/KO/TE → tracks.json/done |
+| `jbrowse_tracks` | `jbrowse/build_jbrowse_tracks.py`（+`update_jbrowse_config.py`、`protein_gff_to_genomic.py`） | GO/KO（来自 eggnog 的 GOannotation/KOannotation 转 GFF）+ eggNOG decorated GFF / InterProScan GFF3（蛋白坐标→基因组坐标投影）→ tracks.json/done |
+| `collect_annotation_links` | `annotation/collect_annotation_links.py` | 三类注释 TSV → `results/annotation/{eggnog,uniprot,interproscan}/<species>/` 软链树 |
 | `build_blast_db` | `blast/build_blast_db.sh` | 最长序列 → 4 套 BLAST 库 |
 | `upload_to_db` | `db_upload.py` | 全部产物 → upload_report.json |
 | `aggregate_report` | `aggregate_report.py --mode summary` | 各物种产物 → summary.tsv/html |

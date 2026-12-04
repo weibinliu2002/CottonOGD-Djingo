@@ -253,10 +253,15 @@ class GenomeTissue(models.Model):
 
 
 class AnnotationSource(models.Model):
-    """表1：注释来源类型表（如 uniprot, interproscan, eggnog, pfam 等）"""
+    """表1：注释来源类型表（如 uniprot, interproscan, eggnog, pfam 等）。
+
+    level：InterProScan 系来源的分级标注（L1=IPR 基因级，L2=域/家族/位点，
+    L3=结构分类/辅助预测）；非 InterProScan 来源为 NULL。
+    """
     id = models.BigAutoField(primary_key=True)
     name = models.CharField(max_length=100, unique=True)  # 如 'uniprot', 'interproscan'
     description = models.TextField(blank=True, null=True)
+    level = models.CharField(max_length=10, blank=True, null=True)
 
     class Meta:
         db_table = 'annotation_source'
@@ -1096,15 +1101,15 @@ class FileRecord(models.Model):
 
 
 class AnnotationEntry(models.Model):
-    """去重条目表 annotation_entry（migration 0062 创建，现交由 Django Model 管理）。"""
+    """去重条目表 annotation_entry（migration 0062 创建，现交由 Django Model 管理）。
+
+    只存 accession + source_id 关系；级别由 source.level 标注（InterProScan 系），
+    描述由 SQLite 注释字典提供。
+    """
     id = models.BigAutoField(primary_key=True)
     source = models.ForeignKey(
         'AnnotationSource', on_delete=models.CASCADE, related_name='entries')
     accession = models.CharField(max_length=200)
-    name = models.CharField(max_length=500, blank=True, null=True)
-    description = models.TextField(blank=True, null=True)
-    category = models.CharField(max_length=100, blank=True, null=True)
-    metadata = models.JSONField(blank=True, null=True)
 
     class Meta:
         db_table = 'annotation_entry'

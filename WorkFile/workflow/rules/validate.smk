@@ -1,11 +1,7 @@
 """输入校验，是每个基因组 DAG 分支的根节点。"""
 
 rule validate_input:
-    """校验 genome FASTA / GFF3 / metadata。
-
-    输入: samples.yaml 中的 genome、gff、metadata 三个真实文件。
-    输出: validated/validation.json + validation.done；校验失败以非零退出码终止。
-    """
+    """校验 genome FASTA / GFF3 / metadata。"""
     input:
         genome=lambda w: spath(w, "genome"),
         gff=lambda w: spath(w, "gff"),

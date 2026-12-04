@@ -41,6 +41,39 @@
           </el-select>
         </el-form-item>
         
+        <el-form-item :label="t('enrichment_method')">
+          <el-radio-group v-model="method">
+            <el-radio-button value="ora">{{ t('method_ora') }}</el-radio-button>
+            <el-radio-button value="gsea">{{ t('method_gsea') }}</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+
+        <el-form-item :label="t('go_category')">
+          <el-checkbox-group v-model="goCategory">
+            <el-checkbox value="BP">{{ t('biological_process') }}</el-checkbox>
+            <el-checkbox value="MF">{{ t('molecular_function') }}</el-checkbox>
+            <el-checkbox value="CC">{{ t('cellular_component') }}</el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+
+        <el-form-item :label="t('custom_background')">
+          <el-input
+            type="textarea"
+            :rows="3"
+            v-model="background"
+            :placeholder="t('custom_background_hint')"
+          />
+        </el-form-item>
+
+        <el-form-item v-if="method === 'gsea'" :label="t('rank_scores')">
+          <el-input
+            type="textarea"
+            :rows="6"
+            v-model="rankScores"
+            :placeholder="t('rank_scores_hint')"
+          />
+        </el-form-item>
+
         <el-form-item>
           <el-row :gutter="20">
             <el-col :span="12">
@@ -138,6 +171,10 @@ onMounted(async () => {
 const geneList = ref('')
 const pValue = ref(0.05)
 const qValue = ref(0.05)
+const method = ref<'ora' | 'gsea'>('ora')
+const goCategory = ref<string[]>(['BP', 'MF', 'CC'])
+const background = ref('')
+const rankScores = ref('')
 const perPage = ref(10)
 const error = ref('')
 
@@ -164,12 +201,21 @@ const handleSubmit = async () => {
     error.value = 'Please select genome'
     return
   }
-  
+
+  if (method.value === 'gsea' && !rankScores.value.trim()) {
+    error.value = t('rank_scores_required')
+    return
+  }
+
   try {
     // 使用Pinia store存储数据
     enrichmentStore.geneList = geneList.value
     enrichmentStore.pValue = pValue.value
     enrichmentStore.qValue = qValue.value
+    enrichmentStore.method = method.value
+    enrichmentStore.goCategory = goCategory.value
+    enrichmentStore.background = background.value
+    enrichmentStore.rankScores = rankScores.value
     enrichmentStore.selectedGenome = selectedGenome.value
     
     // 跳转到结果页面

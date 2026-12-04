@@ -57,7 +57,6 @@ def main():
             # Whole-genome alignment only (no At/Dt split): chain lives under
             # chain_root/{src}_to_{tgt}/Whole/, indexed by fasta_path from the
             # registry built by prepare_genome_pairs.
-            sub_label = "Whole"
             sub_dir = "Whole"
             base = os.path.join(args.chain_root, pair_dir, sub_dir)
             chain = os.path.join(base, "liftover.chain")
@@ -88,7 +87,6 @@ def main():
                 "species": species,
                 "source_id": src,
                 "target_id": tgt,
-                "subgenome": sub_label,
                 "source_fasta": src_fa,
                 "target_fasta": tgt_fa,
                 "chain_path": chain,
@@ -98,7 +96,7 @@ def main():
                 "status": status,
             })
 
-    fields = ["species", "source_id", "target_id", "subgenome", "source_fasta",
+    fields = ["species", "source_id", "target_id", "source_fasta",
               "target_fasta", "chain_path", "net_path", "aligner", "nflo_version", "status"]
     with open(args.out, "w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=fields, delimiter="\t")

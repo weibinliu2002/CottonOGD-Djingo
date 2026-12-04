@@ -644,7 +644,6 @@ export interface GenomeSyntenyResult {
   figures: {
     dotplot: string
     depth: string
-    karyotype: string
   }
   blocks: SyntenyBlock[]
 }

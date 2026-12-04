@@ -84,11 +84,9 @@ def get_annotation(id_id):
     placeholders = ','.join(['%s'] * len(ids))
     sql = f"""
         SELECT ge.gene_id, ge.evalue, ge.score, ge.hit_rank, ge.extra,
-               ae.id AS entry_id, ae.accession, ae.name AS entry_name,
-               ae.description AS entry_description, ae.category,
-               ae.metadata,
+               ae.id AS entry_id, ae.accession,
                src.id AS source_id, src.name AS source_name,
-               src.description AS source_description,
+               src.description AS source_description, src.level AS source_level,
                sp.name AS genome_name
           FROM gene_annotation_v2 ge
           JOIN annotation_entry ae ON ae.id = ge.annotation_entry_id
@@ -104,26 +102,18 @@ def get_annotation(id_id):
 
     result: list[dict] = []
     for (gene_id, evalue, score, hit_rank, extra, entry_id, accession,
-         entry_name, entry_description, category, metadata,
-         source_id, source_name, source_description, genome_name) in rows:
+         source_id, source_name, source_description, source_level,
+         genome_name) in rows:
         annotation = {key: None for key in _ANNOTATION_COLUMNS}
         annotation.update({
             'id': entry_id,
             'annotation_id': accession,
-            'description': entry_description,
             'accession': accession,
         })
-        if isinstance(metadata, dict):
-            for key, value in metadata.items():
-                if key not in annotation or annotation.get(key) in (None, ''):
-                    annotation[key] = value
-        if entry_name and not annotation.get('protein_name'):
-            annotation['protein_name'] = entry_name
         annotation['other_info'] = {
             'evalue': evalue,
             'score': score,
             'hit_rank': hit_rank,
-            'category': category,
             'extra': extra,
         }
         result.append({
@@ -133,6 +123,8 @@ def get_annotation(id_id):
                 'id': source_id,
                 'name': source_name,
                 'description': source_description,
+                # InterProScan 系来源的级别（L1/L2/L3）；其它来源为 None
+                'level': source_level,
             },
             'annotation': annotation,
         })

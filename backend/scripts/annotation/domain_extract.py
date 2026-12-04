@@ -14,7 +14,8 @@
   [3] database   [4] accession  [5] 成员库描述  [11] IPR id  [12] IPR 描述
 
 各成员库内容保留在 accession 命名空间内，metadata 带 interproscan:true 来源标志。
-只读结果文件，不修改原始注释数据。
+同时输出 IPR 级条目（accession=IPRxxxxxx，name/description=IPR 描述），供三级
+体系 L1 从字典解析 InterPro 描述。只读结果文件，不修改原始注释数据。
 """
 import argparse
 import json
@@ -32,6 +33,7 @@ def main():
     args = parse_args()
     details = []
     seen = set()
+    ipr_seen = {}
     total = 0
     with open(args.tsv, encoding='utf-8', errors='replace') as fh:
         for line in fh:
@@ -45,6 +47,9 @@ def main():
             ipr_id = row[11]
             ipr_desc = row[12] if row[12] and row[12] != '-' else ''
             name = row[5] if row[5] and row[5] != '-' else ''
+            # IPR 级条目：L1 描述来源（同一 IPR 多成员库命中只保留一条）
+            if ipr_id and ipr_id.startswith('IPR') and ipr_desc:
+                ipr_seen.setdefault(ipr_id, ipr_desc)
             key = (database, accession, ipr_id, ipr_desc)
             if key in seen:
                 continue
@@ -62,6 +67,20 @@ def main():
                 },
             })
             total += 1
+
+    for ipr_id, ipr_desc in ipr_seen.items():
+        details.append({
+            'database_name': 'InterPro',
+            'accession': ipr_id,
+            'name': ipr_desc,
+            'description': ipr_desc,
+            'metadata': {
+                'interproscan': True,
+                'database': 'InterPro',
+                'accession': ipr_id,
+            },
+        })
+    print(f'[interproscan] IPR 级条目: {len(ipr_seen)}')
     data = {'source': 'interproscan', 'type': 'database:accession',
             'total': len(details), 'details': details}
     with open(args.out, 'w', encoding='utf-8') as fh:

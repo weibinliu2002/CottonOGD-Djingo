@@ -6,7 +6,6 @@ Checks:
   - valid UCSC chain header lines
   - tName (target) and qName (query) orientation matches expected
   - chromosome names appear in source/target FASTA
-  - no At<->Dt cross-subgenome mappings (when subgenome labels provided)
   - chain/net direction consistent with the task
 
 UCSC chain format (12 tab/space separated fields after the `chain` keyword):
@@ -94,7 +93,6 @@ def main():
     parser.add_argument("--target-fasta", required=True)
     parser.add_argument("--source-id", required=True)
     parser.add_argument("--target-id", required=True)
-    parser.add_argument("--subgenome", required=True, help="Whole|At|Dt")
     parser.add_argument("--seqkit", default="/home/web/bin/seqkit",
                         help="path to seqkit binary (seqid extraction)")
     parser.add_argument("--seqid-cache-dir", default="",
@@ -142,20 +140,7 @@ def main():
     if unknown_q and len(unknown_q) == len(q_names):
         errors.append("target_names_not_in_target_fasta")
 
-    # 3. Cross-subgenome check (only when subgenome != Whole)
-    if args.subgenome != "Whole":
-        cross = 0
-        # tName and qName should share the same subgenome prefix (Axx/Dxx)
-        for t in t_names:
-            for q in q_names:
-                t_sub = t[0].upper() if t else ""
-                q_sub = q[0].upper() if q else ""
-                if t_sub in ("A", "D") and q_sub in ("A", "D") and t_sub != q_sub:
-                    cross += 1
-        if cross:
-            errors.append(f"cross_subgenome_mapping({cross})")
-
-    # 4. Net file
+    # 3. Net file
     if os.path.exists(args.net) and os.path.getsize(args.net) == 0:
         errors.append("net_file_empty")
 
@@ -166,7 +151,6 @@ def main():
     result = {
         "source_id": args.source_id,
         "target_id": args.target_id,
-        "subgenome": args.subgenome,
         "chain_path": args.chain,
         "status": status,
     }

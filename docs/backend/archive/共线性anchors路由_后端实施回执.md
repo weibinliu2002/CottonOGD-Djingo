@@ -16,7 +16,7 @@
 ```
 /data/web/CottonOGD/OGD/WorkFile/results/synteny/<source_id>_to_<target_id>/
 ├── synteny.json                 # 预计算 blocks + sankey + figures + gene_index
-├── figures/                     # karyotype / dotplot / depth 图
+├── figures/                     # dotplot / depth 图
 └── work/                        # jcvi 原始输出
     ├── <s>.<t>.anchors           # 完整 anchors
     ├── <s>.<t>.anchors.new       # screen 分块结果

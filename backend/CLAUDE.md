@@ -52,12 +52,12 @@ backend/
 │       └── build_genesets.py         # 构建基因集缓存
 ├── scripts/
 │   ├── import/                # 数据导入脚本
-│   │   ├── unified_annotation_import.py   # 统一导入 uniprot/interproscan/eggnog → gene_annotation_v2 + annotation_entry
-│   │   ├── import_functional_annotation.py # 按物种导入 eggNOG-mapper/InterProScan 结果（解析，不重跑）
-│   │   ├── extract_full_annotation_ids.py  # 提取三来源去重条目 → temp/annotation_index_ids/*.json
+│   │   ├── unified_annotation_import.py   # 旧全局布局一次性导入（uniprot/interproscan/eggnog）；新数据走 import_functional_annotation.py
+│   │   ├── import_functional_annotation.py # 按物种导入逐基因组 eggNOG/UniProt/InterProScan 结果（解析，不重跑；--reset/--reset-all 清旧数据）
+│   │   ├── extract_full_annotation_ids.py  # 提取三来源去重条目 → temp/annotation_index_ids/*.json（--workfile-all 合并全部逐基因组产物）
+│   │   ├── cleanup_eggnog_v2_best_og.py    # eggNOG 存量收敛为「一基因一最佳 OG」（一次性存量治理）
 │   │   ├── interproscan_member_names.py    # 成员库名称回填
 │   │   ├── online_fill_gaps.py             # EBI API 补全字典缺口
-│   │   ├── enrich_interpro_coords.py       # 存量 domain 行坐标/证据回填
 │   │   └── import_gwas.py / import_syri.py / import_pan_variants.py 等变异/共线导入
 │   ├── bulk_rna_seq_analysis.R  # 普通转录组差异分析（DESeq2，输入 count + 分组）
 │   ├── single_cell_analysis.py  # 单细胞转录组分析（scanpy 流程）
@@ -114,9 +114,21 @@ python manage.py sync_genes                       # 增量同步
 python manage.py setup_meili_keys                 # 创建前端 API Key
 python manage.py build_genesets                   # 构建基因集缓存
 
-# 数据导入（统一写 gene_annotation_v2 + annotation_entry，描述由 SQLite 注释字典提供）
-python scripts/import/unified_annotation_import.py [--genome <物种名>]
-python scripts/import/import_functional_annotation.py --species <物种名> [--source eggnog|interproscan|all]
+# 数据导入（统一写 gene_annotation_v2 + annotation_entry；annotation_entry 只存 accession+source_id，
+#            所有来源的描述一律走 SQLite 注释字典）
+python scripts/import/import_functional_annotation.py --species <物种名> [--source eggnog|uniprot|interproscan|all] [--reset]
+python scripts/import/import_functional_annotation.py --all-species --reset   # 全物种批量
+python scripts/import/import_functional_annotation.py --reset-all             # 一次性清空三来源旧 v2 行 + annotation_entry
+python scripts/import/unified_annotation_import.py [--genome <物种名>]   # 仅旧全局布局存量
+
+# InterProScan 三级迁移（每成员库一行 annotation_source + source.level，L1 用 interproscan）
+python manage.py migrate_interproscan_tiers --batch-size 5000   # legacy domain 行重建（--dry-run/--force/--max-genes）
+python manage.py set_interproscan_source_levels --dry-run       # 幂等保障成员库 source 行 + level
+# 映射真源：server/annotations/interproscan/config.py；schema 迁移 0074-0077
+
+# 注释字典条目提取（→ temp/annotation_index_ids/*.json）
+python scripts/import/extract_full_annotation_ids.py [--source uniprot|interproscan|eggnog]
+python scripts/import/extract_full_annotation_ids.py --workfile-all   # 合并全部逐基因组产物（新数据主路径）
 
 # 一致性校验
 python scripts/verify_import.py --samples 200
@@ -162,3 +174,8 @@ python scripts/ppi_analysis.py --genes results/bulk/deg_genes_A_vs_B.txt \
   nginx 配置见 `scripts/nginx_api_v1.snippet`；开发自动回退 Django 流式。
 - 旧路径（`/CottonOGD_api/<view>/`、`/api/*`）已删除，不要新增双挂载。
 - `data/` 和 `soft/` 目录含大文件，不纳入 git
+- 数据库变更优先改现有脚本：当需要调整数据库结构、导入逻辑、字典生成或数据迁移时，
+  **优先扩展或修改 `scripts/` 下已有的脚本**（如 `import_functional_annotation.py`、
+  `unified_annotation_import.py`、`build_enrichment_gmt.py`、`build_ontology_dictionaries.py`
+  等），通过新增命令行参数/子命令来覆盖新场景；**不要另起一个新脚本**实现类似功能。
+  新建脚本前先确认现有脚本无法通过扩展满足需求，并在脚本头部注释说明与同类脚本的边界。

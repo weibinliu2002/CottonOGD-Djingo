@@ -1,4 +1,4 @@
-"""解析 InterProScan 成员库本地名称 + 本地运行结果（UnifyFire output.xml），补全字典中为空的 name/description。
+"""解析 InterProScan 成员库本地名称 + 可选的运行结果 XML，补全字典中为空的 name/description。
 
 背景：interproscan.sqlite 的部分条目（成员库未整合进 InterPro，结果 tsv 的 ipr_id 与
 IPR 描述均为 '-'，name 列也可能为空）无法从结果 tsv 回填。这些名称实际存在于本地成员库文件
@@ -10,18 +10,20 @@ IPR 描述均为 '-'，name 列也可能为空）无法从结果 tsv 回填。�
 - PRINTS   prints/<v>/prints.kdat          gx; acc 块内 gc; 短名、gt; 描述
 - PIRSR    pirsr/<v>/sr_uru.json            TR 字段链接 PIRSF（pirsf.dat 描述）或 InterPro
                                            entries.json；无链接时 DC 仅类型、不填
-- Gene3D/PANTHER/CATH 本地无可读名称文件（UnifyFire 结果中这些 member 签名 name/desc 为 null）
+- Gene3D/PANTHER/CATH 本地无可读名称文件（这些 member 的签名 name/desc 常为 null）
 
-本地运行结果（UnifyFire output.xml，扁平 XML）：
+运行结果 XML（可选，--xml 指定；旧 UnifyFire output.xml 或 IPS6 的 inspr6.xml）：
   <match source="..."><signature ac="ACC" name="N" desc="D"><entry ac="ENT" desc="D2" name="N2"/></signature>...</match>
-可补成员库签名（当本地 XML 中存在该 accession 且带名称字段时）。
+可补成员库签名（当该 XML 中存在该 accession 且带名称字段时）。
+注意：`unifire` 来源已在三级体系下退役，默认不再自动读取旧的 UnifyFire XML，
+需要时用 --xml 显式指定。
 
 只读原始文件，不修改；输出 {accession: {name, description, source}}，可写独立 JSON，
 或在 --apply 时把非空值回填进 temp/annotation_index_ids/interproscan.json（只填空字段）。
 
 用法（backend 目录）：
     python -I scripts/import/interproscan_member_names.py                    # 干跑，打印覆盖率
-    python -I scripts/import/interproscan_member_names.py --xml <output.xml>   # 加上本地结果解析
+    python -I scripts/import/interproscan_member_names.py --xml <out.xml>    # 加上运行结果解析
     python -I scripts/import/interproscan_member_names.py --apply            # 回填 interproscan.json
 回填后需重建字典：
     python manage.py annotation_build_index --source interproscan --version v1.0.0
@@ -42,8 +44,9 @@ DEFAULT_TARGET = os.path.join(
 DEFAULT_INDEX = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     'data', 'annotation_db', 'index', 'v1.0.0', 'interproscan.sqlite')
-DEFAULT_XML = ('/data/wbliu/data/CottonOGD/Function2/unifire/work/'
-               '7c/8bb2d1ee34dde48c0a0d0116b91a40/output.xml')
+# 旧的 UnifyFire output.xml 已随 `unifire` 来源退役而不再默认读取；
+# 需要时用 --xml 显式指定（IPS6 的 inspr6.xml 亦可）。
+DEFAULT_XML = ''
 
 
 def _ver_dir(data_dir: str, member: str, preferred: str | None = None) -> str | None:
@@ -215,7 +218,7 @@ def collect_member_names(data_dir: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# UnifyFire output.xml 解析（流式，只提取目标 accession）
+# 运行结果 XML 解析（流式，只提取目标 accession）
 # ---------------------------------------------------------------------------
 
 PAT_SIG_OPEN = re.compile(r'<(signature\b[^>]*)>\s*')
@@ -320,7 +323,8 @@ def _apply(names: dict, target_json: str) -> tuple[int, int]:
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--data-dir', default=DEFAULT_DATA_DIR)
-    ap.add_argument('--xml', default=DEFAULT_XML, help='UnifyFire output.xml（可选）')
+    ap.add_argument('--xml', default=DEFAULT_XML,
+                    help='运行结果 XML（可选；旧 UnifyFire output.xml 或 IPS6 inspr6.xml）')
     ap.add_argument('--target', default=DEFAULT_TARGET, help='interproscan.json（--apply 时回填）')
     ap.add_argument('--index-sqlite', default=DEFAULT_INDEX, help='用于统计双空 accessions')
     ap.add_argument('--output', default=None, help='把解析结果写成独立 JSON')

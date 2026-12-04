@@ -6,15 +6,8 @@ generate_chain: 输入 source/target 完整 FASTA；输出 liftover.chain + netf
 validate_chain: 输入 chain/net + 两个完整 FASTA；输出 validation.tsv。
 build_chain_index: 输入所有 validation；输出 chain_index.tsv。
 
-
-The module reads the existing liftover pairs TSV and produces:
-  - a genome registry (ploidy / genome_type / source / fasta path)
-  - whole-genome nf-LO Chain files with validation
-  - a unified chain index TSV
-
-Explicitly out of scope (handled by the future web service, not here):
-UCSC liftOver, CrossMap, GFF3/BED/VCF coordinate conversion.
-"""
+坐标转换（UCSC liftOver / CrossMap / GFF3 / BED / VCF）不在本工作流范围内，
+由后端服务基于这些 Chain 文件完成。"""
 import os
 import re
 import yaml
@@ -37,21 +30,18 @@ if ID_MAP_ENABLED:
         raise ValueError("id_map.different_species_distance must be near or medium")
 
     BASE = config["base_dir"]
-    RESULTS = os.path.join(BASE, config["results_dir"])
     IDMAP_ROOT = idmap_cfg["results_dir"]
 
-    # Inputs (static files, NOT DAG outputs)
+    # 输入（静态文件，不是 DAG 产物）
     PAIRS_TSV = os.path.join(BASE, "metadata", "cotton_core_liftover_pairs.tsv")
     GENOME_DIR = os.path.join(config["paths"]["genome_by_type"], "genome")
     SPECIES_DIR = idmap_cfg["species_dir"]
-    NCBI_BIN = idmap_cfg["datasets_bin"]
     NFLO_DIR = idmap_cfg["nflo_dir"]
     NEXTFLOW_BIN = idmap_cfg["nextflow_bin"]
 
-    # Output roots
+    # 产物根目录
     CHAIN_DIR = os.path.join(IDMAP_ROOT, "chain")
     LOG_DIR = os.path.join(IDMAP_ROOT, "logs")
-
     REGISTRY_TSV = os.path.join(IDMAP_ROOT, "metadata", "genome_registry.tsv")
     TASKS_TSV = os.path.join(IDMAP_ROOT, "metadata", "liftover_tasks.tsv")
     CHAIN_INDEX = os.path.join(IDMAP_ROOT, "chain_index.tsv")
@@ -63,11 +53,8 @@ if ID_MAP_ENABLED:
     def _read_pairs_tsv():
         """读取 liftover pairs（静态输入，非 DAG 产物）-> 字典列表。"""
         import csv
-        tasks = []
         with open(PAIRS_TSV, "r", encoding="utf-8") as fh:
-            for row in csv.DictReader(fh, delimiter="\t"):
-                tasks.append(row)
-        return tasks
+            return list(csv.DictReader(fh, delimiter="\t"))
 
     def _read_metadata(genome_id):
         """从 metadata.yaml 读取 ploidy/genome_type（静态输入）。"""
@@ -114,67 +101,28 @@ if ID_MAP_ENABLED:
         compressed = os.path.join(genome_dir, f"{genome_id}.genome.fa.gz")
         return compressed if os.path.exists(compressed) else fasta
 
-    def _read_registry_accession(genome_id):
-        """从已构建的 registry 中查取某基因组的 NCBI accession。"""
-        if os.path.exists(REGISTRY_TSV):
-            import csv
-            with open(REGISTRY_TSV, "r", encoding="utf-8") as fh:
-                for row in csv.DictReader(fh, delimiter="\t"):
-                    if row["genome_id"] == genome_id:
-                        return (row.get("ncbi_assembly_accession", "") or "").strip()
-        return ""
-
-    def _all_genome_ids():
-        """返回 pairs TSV 中出现的所有基因组 id（去重排序）。"""
-        gids = set()
-        for p in _read_pairs_tsv():
-            gids.add(p["source_id"])
-            gids.add(p["target_id"])
-        return sorted(gids)
-
     def _pairs_for_chain():
         """按 config 决定要跑 chain 生成的 pairs 列表。
 
         自配对（source == target）被排除：liftOver chain 只在不同基因组间有意义。
-        基因组内共线性由 synteny 模块产出。
-        """
+        基因组内共线性由 synteny 模块产出。"""
         selected = idmap_cfg["pairs"]  # 'test' | 'all' | explicit list
         all_pairs = [p for p in _read_pairs_tsv()
                      if p["source_id"] != p["target_id"]]
         if selected == "all":
             return all_pairs
-        if selected == "test":
-            test_pairs = idmap_cfg["test_pairs"]
-            result = []
-            for (s, t) in test_pairs:
-                for p in all_pairs:
-                    if p["source_id"] == s and p["target_id"] == t:
-                        result.append(p)
-            return result
-        # explicit list of (source,target) tuples
-        result = []
-        for (s, t) in selected:
-            for p in all_pairs:
-                if p["source_id"] == s and p["target_id"] == t:
-                    result.append(p)
-        return result
+        wanted = idmap_cfg["test_pairs"] if selected == "test" else selected
+        wanted = {(str(s), str(t)) for s, t in wanted}
+        return [p for p in all_pairs
+                if (p["source_id"], p["target_id"]) in wanted]
 
-    def _nflo_source_fasta(wc):
-        return _whole_genome_fasta(wc.source_id)
-
-    def _nflo_target_fasta(wc):
-        return _whole_genome_fasta(wc.target_id)
-
-    # Chain-generation targets (computed before the rules: rule inputs are
-    # evaluated at registration time). Whole-genome only: one "Whole" subdir
-    # per pair, no At/Dt split. Whether chains are built follows id_map.pairs
-    # ('test' | 'all' | explicit list).
+    # Chain 目标（规则注册前就要算好：rule input 在注册时求值）。
     _chain_pairs = _pairs_for_chain()
-    _chain_targets = []
-    for _p in _chain_pairs:
-        _chain_targets.append(os.path.join(
-            CHAIN_DIR, f"{_p['source_id']}_to_{_p['target_id']}", "Whole",
-            "validation.tsv"))
+    _chain_targets = [
+        os.path.join(CHAIN_DIR, f"{p['source_id']}_to_{p['target_id']}",
+                     "Whole", "validation.tsv")
+        for p in _chain_pairs
+    ]
 
     # -------------------------------------------------------------------- rules
 
@@ -195,7 +143,7 @@ if ID_MAP_ENABLED:
             "--tasks-out {output.tasks}"
 
     rule generate_chain:
-        """Run nf-LO on one whole-genome source->target pair (no subgenome split)."""
+        """Run nf-LO on one whole-genome source->target pair."""
         input:
             src_fa=lambda wc: _whole_genome_fasta(wc.source_id),
             tgt_fa=lambda wc: _whole_genome_fasta(wc.target_id),
@@ -253,7 +201,7 @@ if ID_MAP_ENABLED:
             """{params.python} {params.script} --chain {input.chain} --net {input.net} \
                 --source-fasta {input.src_fa} --target-fasta {input.tgt_fa} \
                 --source-id {wildcards.source_id} --target-id {wildcards.target_id} \
-                --subgenome Whole --seqkit {params.seqkit} \
+                --seqkit {params.seqkit} \
                 --seqid-cache-dir {params.seqid_cache_dir} \
                 --out {output.val}"""
 
@@ -281,20 +229,13 @@ if ID_MAP_ENABLED:
                 --different-species-aligner {params.different_species_aligner}"""
 
     # ------------------------------------------------------------------ targets
-    # _all_id_map_targets = chain index + all chain validations, i.e. everything
-    # `all_id_map` needs. Defined before rule all_id_map because include executes
-    # top-down.
-    _all_id_map_targets = [CHAIN_INDEX]
-
-    # Chain targets were computed above (before the rules); add them here too.
-    _all_id_map_targets.extend(_chain_targets)
+    _all_id_map_targets = [CHAIN_INDEX] + _chain_targets
 
     rule all_id_map:
         """Final id_map target: chain index + all whole-genome chains.
 
         Runs the whole module end to end. Whether chains are built follows
-        id_map.pairs ('test' | 'all' | explicit list).
-        """
+        id_map.pairs ('test' | 'all' | explicit list)."""
         input:
             _all_id_map_targets
         default_target: True

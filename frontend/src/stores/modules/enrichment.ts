@@ -99,6 +99,14 @@ export const useEnrichmentStore = defineStore('enrichment', () => {
   const pValue = ref(0.05);
   const qValue = ref(0.05);
   const selectedGenome = ref('');
+  /** 富集方法：ora（默认）/ gsea */
+  const method = ref<'ora' | 'gsea'>('ora');
+  /** GO 分类（BP/MF/CC，逗号组合；空 = 三类一起） */
+  const goCategory = ref<string[]>(['BP', 'MF', 'CC']);
+  /** 自定义背景基因（逗号/空白分隔；空 = 基因组全部注释基因） */
+  const background = ref('');
+  /** GSEA 排序分值（"gene:score,..." 一行一对） */
+  const rankScores = ref('');
   const enrichmentResults = ref<GoEnrichmentResult | KeggEnrichmentResult | null>(null);
   const loading = ref(false);
   const error = ref<string | null>(null);
@@ -306,6 +314,10 @@ Gh_D01G0005`;
     geneList.value = '';
     pValue.value = 0.05;
     qValue.value = 0.05;
+    method.value = 'ora';
+    goCategory.value = ['BP', 'MF', 'CC'];
+    background.value = '';
+    rankScores.value = '';
     enrichmentResults.value = null;
     loading.value = false;
     error.value = null;
@@ -321,6 +333,10 @@ Gh_D01G0005`;
     pValue,
     qValue,
     selectedGenome,
+    method,
+    goCategory,
+    background,
+    rankScores,
     enrichmentResults,
     loading,
     error,

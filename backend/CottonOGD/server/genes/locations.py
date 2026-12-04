@@ -1,7 +1,7 @@
 """基因/转录本坐标查询（genemaster / transcriptmaster）。
 
-坐标已由迁移 0067 写入两张主表并通过 backfill_gene_coords.py 回填，
-因此区间检索、基因分布、ID 转换、引物模板等场景不再解析 GFF，直接走
+坐标已由迁移 0067 写入两张主表（当时的回填脚本 backfill_gene_coords.py 已完成
+使命并删除），因此区间检索、基因分布、ID 转换、引物模板等场景不再解析 GFF，直接走
 `(genome, chromosome, start)` 复合索引查询即可。
 
 说明：基因详情/摘要里的 ``gene_info_result`` / ``gff_data`` 仍由

@@ -74,15 +74,22 @@ def qc_mode(args):
     completed = {str(x) for x in (meta.get("qc_completed") or [])}
     qc_sources = meta.get("qc_sources") or {}
     validation = read_json(args.validation) or {}
-    genome_size = read_json(args.genome_size)
     assembly_stats = read_json(args.assembly_stats)
     lai = read_json(args.lai)
     busco = read_json(args.busco)
-    te = read_json(args.te)
 
-    # Metrics already present in MySQL are not recomputed. Reconstruct the same
-    # JSON shape used by the parsers so qc_report and db_upload stay unchanged.
-    if genome_size is None:
+    # Genome size comes from assembly-stats (`total_length` / `number`), so no
+    # separate genome_size.json is produced any more. Metrics already present
+    # in MySQL keep their stored value (see `qc_completed` in samples.yaml).
+    genome_size = None
+    if "genome_size" not in completed:
+        if assembly_stats:
+            genome_size = {
+                "genome_size": assembly_stats.get("genome_size"),
+                "sequence_count": assembly_stats.get("sequence_count"),
+                "source": "assembly_stats",
+            }
+    else:
         value = existing_qc_value(meta, "genome_size", completed)
         if value is not None:
             genome_size = {
@@ -142,7 +149,6 @@ def qc_mode(args):
         "assembly_stats": assembly_stats,
         "lai": lai,
         "busco": busco,
-        "te": te,
         "qc_completed": sorted(completed),
         "qc_sources": qc_sources,
         "metadata": meta,
@@ -232,11 +238,9 @@ def main():
     ap.add_argument("--results-dir", default="results")
     ap.add_argument("--metadata", default="")
     ap.add_argument("--validation", default="")
-    ap.add_argument("--genome-size", default="")
     ap.add_argument("--assembly-stats", default="")
     ap.add_argument("--lai", default="")
     ap.add_argument("--busco", default="")
-    ap.add_argument("--te", default="")
     ap.add_argument("--out-yaml", default="")
     ap.add_argument("--out-json", default="")
     ap.add_argument("--out-tsv", default="")

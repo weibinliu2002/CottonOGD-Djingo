@@ -72,25 +72,33 @@
               </template>
             </el-table-column>
             <el-table-column prop="gene_ratio" :label="t('gene_ratio')" width="120" sortable="custom" />
-            <el-table-column prop="bg_ratio" :label="t('bg_ratio')" width="120" sortable="custom" />
-            <el-table-column prop="rich_factor" :label="t('rich_factor')" width="120" sortable="custom">
-              <template #default="scope">
-                {{ parseFloat(scope.row.rich_factor || 0).toFixed(4) }}
-              </template>
-            </el-table-column>
-            <el-table-column prop="fold_enrichment" :label="t('fold_enrichment')" width="150" sortable="custom">
-              <template #default="scope">
-                {{ parseFloat(scope.row.fold_enrichment || 0).toFixed(4) }}
-              </template>
-            </el-table-column>
-            <el-table-column prop="z_score" :label="t('z_score')" width="100" sortable="custom">
-              <template #default="scope">
-                {{ parseFloat(scope.row.z_score || 0).toFixed(4) }}
-              </template>
-            </el-table-column>
-            <el-table-column prop="p_value" :label="t('pvalue')" width="150" sortable="custom">
+            <el-table-column prop="gene_count" :label="t('gene_count')" width="110" sortable="custom" />
+            <!-- GSEA 专属指标：ES / NES -->
+            <template v-if="isGsea">
+              <el-table-column prop="es" :label="t('es')" width="100" sortable="custom">
+                <template #default="scope">
+                  {{ parseFloat(scope.row.es || 0).toFixed(4) }}
+                </template>
+              </el-table-column>
+              <el-table-column prop="nes" :label="t('nes')" width="100" sortable="custom">
+                <template #default="scope">
+                  {{ parseFloat(scope.row.nes || 0).toFixed(4) }}
+                </template>
+              </el-table-column>
+            </template>
+            <el-table-column prop="p_value" :label="isGsea ? t('nominal_p_value') : t('pvalue')" width="130" sortable="custom">
               <template #default="scope">
                 {{ parseFloat(scope.row.p_value || 0).toFixed(6) }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="corrected_p_value" :label="t('q_value')" width="130" sortable="custom">
+              <template #default="scope">
+                {{ parseFloat(scope.row.corrected_p_value || 0).toFixed(6) }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="genes" :label="t('genes')" min-width="200" show-overflow-tooltip>
+              <template #default="scope">
+                {{ Array.isArray(scope.row.genes) ? scope.row.genes.join(', ') : (scope.row.genes || '') }}
               </template>
             </el-table-column>
           </el-table>
@@ -176,17 +184,33 @@ watch(perPage, (size) => {
   table.pageSize = size
 })
 
-/** 导出列定义 */
-const keggExportColumns: ExportColumn<KeggEnrichRow>[] = [
-  { key: 'pathway_id', label: 'Pathway ID' },
-  { key: 'description', label: 'Description', formatter: (row) => row.description?.name ?? '' },
-  { key: 'gene_ratio', label: 'Gene Ratio' },
-  { key: 'bg_ratio', label: 'Bg Ratio' },
-  { key: 'rich_factor', label: 'Rich Factor', formatter: (row) => Number(row.rich_factor ?? 0).toFixed(4) },
-  { key: 'fold_enrichment', label: 'Fold Enrichment', formatter: (row) => Number(row.fold_enrichment ?? 0).toFixed(4) },
-  { key: 'z_score', label: 'z-score', formatter: (row) => Number(row.z_score ?? 0).toFixed(4) },
-  { key: 'p_value', label: 'p-value', formatter: (row) => Number(row.p_value ?? 0).toFixed(6) },
-]
+/** 导出列定义（GSEA 时追加 ES / NES） */
+const keggExportColumns = computed<ExportColumn<KeggEnrichRow>[]>(() => {
+  const cols: ExportColumn<KeggEnrichRow>[] = [
+    { key: 'pathway_id', label: 'Pathway ID' },
+    { key: 'description', label: 'Description', formatter: (row) => row.description?.name ?? '' },
+    { key: 'gene_ratio', label: 'Gene Ratio' },
+    { key: 'gene_count', label: 'Gene Count' },
+  ]
+  if (isGsea.value) {
+    cols.push(
+      { key: 'es', label: 'ES', formatter: (row) => Number(row.es ?? 0).toFixed(4) },
+      { key: 'nes', label: 'NES', formatter: (row) => Number(row.nes ?? 0).toFixed(4) },
+    )
+  }
+  cols.push(
+    { key: 'p_value', label: 'p-value', formatter: (row) => Number(row.p_value ?? 0).toFixed(6) },
+    { key: 'corrected_p_value', label: 'q-value', formatter: (row) => Number(row.corrected_p_value ?? 0).toFixed(6) },
+    { key: 'genes', label: 'Genes', formatter: (row) => Array.isArray(row.genes) ? row.genes.join(', ') : String(row.genes ?? '') },
+  )
+  return cols
+})
+
+/** 是否为 GSEA 模式（由表单 store 传入） */
+const isGsea = computed(() => {
+  const m = String(enrichmentStore.method || 'ora').toLowerCase()
+  return m === 'gsea' || m.includes('gsea')
+})
 
 const fetchResults = async () => {
   showLoading?.()
@@ -214,6 +238,20 @@ const fetchResults = async () => {
     formData.append('genome_id', genomeId)
     formData.append('p_value_threshold', String(pValueThreshold))
     formData.append('q_value_threshold', String(qValueThreshold))
+
+    // 新参数：富集方法 / 自定义背景 / GSEA 排序分值
+    const method = String(enrichmentStore.method || 'ora').toLowerCase()
+    formData.append('method', method)
+
+    const background = String(enrichmentStore.background || '').trim()
+    if (background) {
+      formData.append('background', background)
+    }
+
+    const rankScores = String(enrichmentStore.rankScores || '').trim()
+    if (method === 'gsea' && rankScores) {
+      formData.append('rank_scores', rankScores)
+    }
     
     // 使用配置好的axios实例调用后端API获取结果
     const data = await axios.post('/CottonOGD_api/api/v1/annotations/kegg/enrichment/', formData, {

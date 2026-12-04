@@ -247,7 +247,7 @@ def eggnog_annotation(request):
 @api_view(['GET', 'POST'])
 @v1_api
 def interproscan_protein(request):
-    """基因/蛋白的 InterProScan 基础信息（MD5/序列长度，取自 v2.extra）。"""
+    """基因/蛋白的 InterProScan 存在性（三级存储不保留 MD5/序列长度/坐标）。"""
     key = _key_input(request, 'protein_id', 'gene_id', 'db_id')
     if key in (None, ''):
         raise ValidationError('protein_id or gene_id is required')
@@ -303,7 +303,7 @@ def functional_status(request):
 @api_view(['GET', 'POST'])
 @v1_api
 def functional_analyses(request):
-    """InterProScan 分析来源清单（17 种来源 + 展示分类），供前端筛选下拉。"""
+    """InterProScan 分析来源清单（18 种来源 + L1/L2/L3 级别），供前端筛选下拉。"""
     return ok(functional.list_analyses())
 
 

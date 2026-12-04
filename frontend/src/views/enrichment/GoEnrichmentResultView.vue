@@ -97,28 +97,35 @@
                 </template>
               </el-table-column>
               <el-table-column prop="gene_ratio" :label="t('gene_ratio')" width="120" sortable="custom" />
-              <el-table-column prop="bg_ratio" :label="t('bg_ratio')" width="120" sortable="custom" />
-              <el-table-column prop="rich_factor" :label="t('rich_factor')" width="120" sortable="custom">
-                <template #default="scope">
-                  {{ parseFloat(scope.row.rich_factor || 0).toFixed(4) }}
+              <el-table-column prop="gene_count" :label="t('gene_count')" width="110" sortable="custom" />
+              <!-- GSEA 专属指标：ES / NES -->
+              <template v-if="isGsea">
+                <el-table-column prop="es" :label="t('es')" width="100" sortable="custom">
+                  <template #default="scope">
+                    {{ parseFloat(scope.row.es || 0).toFixed(4) }}
+                  </template>
+                </el-table-column>
+                <el-table-column prop="nes" :label="t('nes')" width="100" sortable="custom">
+                  <template #default="scope">
+                    {{ parseFloat(scope.row.nes || 0).toFixed(4) }}
+                  </template>
+                </el-table-column>
               </template>
-              </el-table-column>
-              <el-table-column prop="fold_enrichment" :label="t('fold_enrichment')" width="120" sortable="custom">
-                <template #default="scope">
-                  {{ parseFloat(scope.row.fold_enrichment || 0).toFixed(4) }}
-              </template>
-              </el-table-column>
-              <el-table-column prop="z_score" :label="t('z_score')" width="100" sortable="custom">
-                <template #default="scope">
-                  {{ parseFloat(scope.row.z_score || 0).toFixed(4) }}
-              </template>
-              </el-table-column>
-              <el-table-column prop="p_value" :label="t('p_value')" width="120" sortable="custom">
+              <el-table-column prop="p_value" :label="isGsea ? t('nominal_p_value') : t('pvalue')" width="130" sortable="custom">
                 <template #default="scope">
                   {{ parseFloat(scope.row.p_value || 0).toFixed(6) }}
               </template>
               </el-table-column>
-              <el-table-column prop="genes" :label="t('number_of_genes')" sortable="custom" />
+              <el-table-column prop="corrected_p_value" :label="t('q_value')" width="130" sortable="custom">
+                <template #default="scope">
+                  {{ parseFloat(scope.row.corrected_p_value || 0).toFixed(6) }}
+              </template>
+              </el-table-column>
+              <el-table-column prop="genes" :label="t('genes')" min-width="200" show-overflow-tooltip>
+                <template #default="scope">
+                  {{ Array.isArray(scope.row.genes) ? scope.row.genes.join(', ') : (scope.row.genes || '') }}
+                </template>
+              </el-table-column>
             </el-table>
           </el-card>
 
@@ -152,6 +159,12 @@ const { t } = useI18n()
 const enrichmentStore = useEnrichmentStore()
 const showLoading = inject('showLoading') as (() => void) | undefined
 const hideLoading = inject('hideLoading') as (() => void) | undefined
+
+// 是否为 GSEA 模式（由表单 store 传入；后端返回 method 也可能带 gseapy_gsea）
+const isGsea = computed(() => {
+  const m = String(enrichmentStore.method || 'ora').toLowerCase()
+  return m === 'gsea' || m.includes('gsea')
+})
 
 // 页面数据
 const perPage = ref(10)
@@ -233,18 +246,27 @@ watch(perPage, (size) => {
 })
 watch(allResults, () => renderAllCharts(), { deep: true })
 
-/** 导出列定义（三类共用） */
-const goExportColumns: ExportColumn<EnrichRow>[] = [
-  { key: 'go_id', label: 'GO ID' },
-  { key: 'description', label: 'Description', formatter: (row) => row.description?.name ?? '' },
-  { key: 'gene_ratio', label: 'Gene Ratio' },
-  { key: 'bg_ratio', label: 'Bg Ratio' },
-  { key: 'rich_factor', label: 'Rich Factor', formatter: (row) => Number(row.rich_factor ?? 0).toFixed(4) },
-  { key: 'fold_enrichment', label: 'Fold Enrichment', formatter: (row) => Number(row.fold_enrichment ?? 0).toFixed(4) },
-  { key: 'z_score', label: 'z-score', formatter: (row) => Number(row.z_score ?? 0).toFixed(4) },
-  { key: 'p_value', label: 'p-value', formatter: (row) => Number(row.p_value ?? 0).toFixed(6) },
-  { key: 'genes', label: 'Genes' },
-]
+/** 导出列定义（三类共用；GSEA 时追加 ES / NES） */
+const goExportColumns = computed<ExportColumn<EnrichRow>[]>(() => {
+  const cols: ExportColumn<EnrichRow>[] = [
+    { key: 'go_id', label: 'GO ID' },
+    { key: 'description', label: 'Description', formatter: (row) => row.description?.name ?? '' },
+    { key: 'gene_ratio', label: 'Gene Ratio' },
+    { key: 'gene_count', label: 'Gene Count' },
+  ]
+  if (isGsea.value) {
+    cols.push(
+      { key: 'es', label: 'ES', formatter: (row) => Number(row.es ?? 0).toFixed(4) },
+      { key: 'nes', label: 'NES', formatter: (row) => Number(row.nes ?? 0).toFixed(4) },
+    )
+  }
+  cols.push(
+    { key: 'p_value', label: 'p-value', formatter: (row) => Number(row.p_value ?? 0).toFixed(6) },
+    { key: 'corrected_p_value', label: 'q-value', formatter: (row) => Number(row.corrected_p_value ?? 0).toFixed(6) },
+    { key: 'genes', label: 'Genes', formatter: (row) => Array.isArray(row.genes) ? row.genes.join(', ') : String(row.genes ?? '') },
+  )
+  return cols
+})
 
 // 分页后的结果（原逻辑保留，供模板其余部分使用）
 const paginatedResults = computed(() => {
@@ -295,8 +317,36 @@ const fetchResults = async () => {
     formData.append('genome_id', genomeId)
     formData.append('p_value_threshold', String(pValueThreshold))
     formData.append('q_value_threshold', String(qValueThreshold))
-    
-    console.log('请求参数:', { gene_id: geneId, genome_id: genomeId, p_value_threshold: pValueThreshold, q_value_threshold: qValueThreshold })
+
+    // 新参数：富集方法 / GO 分类 / 自定义背景 / GSEA 排序分值
+    const method = String(enrichmentStore.method || 'ora').toLowerCase()
+    formData.append('method', method)
+
+    const categories = (enrichmentStore.goCategory || []).filter(Boolean)
+    if (categories.length) {
+      formData.append('category', categories.join(','))
+    }
+
+    const background = String(enrichmentStore.background || '').trim()
+    if (background) {
+      formData.append('background', background)
+    }
+
+    const rankScores = String(enrichmentStore.rankScores || '').trim()
+    if (method === 'gsea' && rankScores) {
+      formData.append('rank_scores', rankScores)
+    }
+
+    console.log('请求参数:', {
+      gene_id: geneId,
+      genome_id: genomeId,
+      p_value_threshold: pValueThreshold,
+      q_value_threshold: qValueThreshold,
+      method,
+      category: categories.join(','),
+      background: background ? '(set)' : '',
+      rank_scores: rankScores ? '(set)' : '',
+    })
     
     // 富集计算较慢（实测单基因约 60s+），显式放宽超时，避免 30s 默认超时导致无数据
     const response = await axios.post('/CottonOGD_api/api/v1/annotations/go/enrichment/', formData, {

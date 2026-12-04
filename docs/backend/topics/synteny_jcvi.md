@@ -10,7 +10,7 @@
 ## 1. 目标与结论
 
 - 用 **jcvi（Tang Haibao, Python 版）MCscan** 计算两个基因组的基因级共线性，基因组取 id_map 使用的同一套基因组对（`WorkFile/metadata/cotton_core_liftover_pairs.tsv`）。
-- 采用 **Snakemake 批量预计算**：整基因组共线性图在计算阶段就画好并转成 **base64 PNG**；同时产出 **ECharts 可直接渲染的 Sankey 数据**。
+- 采用 **Snakemake 批量预计算**：整基因组共线性图在计算阶段就画好并转成 **base64 矢量 SVG**；同时产出 **ECharts 可直接渲染的 Sankey 数据**。
 - 微共线性（一个或多个基因）由 **API 按需返回 ECharts 数据**，前端负责绘图。
 - **本 API 不再使用 SyRI 数据**：`genome_synteny` 已完全改为读 jcvi 预计算结果，SyRI 表 `genome_synteny` 不再被该端点查询；`genome_api.py` 中旧的 SyRI 版 `genome_synteny` 视图已删除。
 
@@ -59,7 +59,7 @@ synteny:
 1. `prepare_synteny_input`：`pro_longest.fasta` + `genes.fixed.gff` → `results/synteny/input/{genome}.pep`（软链）+ `{genome}.bed`。
 2. `run_synteny`：调用 `calc_synteny_data.py`，产出
    - `results/synteny/{source}_to_{target}/synteny.json`
-   - `results/synteny/{source}_to_{target}/synteny.png`
+   - `results/synteny/{source}_to_{target}/figures/{dotplot,depth}.svg`
 3. `all_synteny`：聚合所有配置的配对。
 
 ### 3.3 运行
@@ -89,17 +89,22 @@ jcvi.compara.catalog ortholog --dbtype prot --cpus N <safe_source> <safe_target>
 jcvi.compara.synteny screen {s}.{t}.anchors {s}.{t}.anchors.new \
     --minspan 30 --simple --qbed={s}.bed --sbed={t}.bed
   → {s}.{t}.anchors.new      （### 分块 + 基因对，供解析）
-  → {s}.{t}.anchors.simple   （6 列块文件，供 karyotype 画图）
+  → {s}.{t}.anchors.simple   （6 列块文件，备用）
 
-# 图（render_figures，PNG 写入 {pair}/figures/）
-jcvi.graphics.karyotype seqids_karyotype.txt layout_karyotype.txt \
-    --format png --figsize 20x14 --dpi 150 --outfile figures/karyotype.png
+# 图（render_figures，写入 {pair}/figures/，只画 dotplot + depth 两张）
 jcvi.graphics.dotplot {s}.{t}.anchors.new --qbed {s}.bed --sbed {t}.bed \
-    --format png --figsize 12x12 --dpi 150 --outfile figures/dotplot.png
-jcvi.compara.synteny depth --histogram --qbed {s}.bed --sbed {t}.bed {s}.{t}.anchors
-  # 注意：depth 把 PDF 写到 {pep_dir}/{s}.{t}.depth.pdf（忽略 --outfile，
-  # 文件名取自 anchorfile 干名，并连 .anchors 一并去掉）。脚本随后用
-  # mutool/gs/convert 把该 PDF 转 PNG，再复制进 figures/depth.png 并 base64 内嵌。
+    --format svg --figsize 12x12 --nochpf --outfile figures/dotplot.svg
+  # --nochpf：默认 jcvi 会把染色体名截断成 "C01" 这类简称，加该参数后
+  # 坐标轴显示 bed 里的真实染色体 ID（如 Chr01）。
+  # --format svg：jcvi 原生支持矢量输出（GRAPHIC_FORMATS 含 svg）。
+depth（进程内调用 jcvi.compara.synteny.depth）--histogram \
+    --qbed source.bed --sbed target.bed {s}.{t}.anchors
+  # depth 用 bed 文件名当基因组名（标题与坐标轴），故传 source.bed / target.bed
+  # 两个软链别名，图上显示 source / target 而不是基因组全名。
+  # depth 把输出写到 anchorfile 旁边（{pep_dir}/{s}.{t}.depth.*），文件名取自
+  # anchorfile 干名并去掉 .anchors。jcvi 硬编码 ".pdf"，但其 savefig 按扩展名
+  # 选 matplotlib 格式，所以脚本在进程内替换 jcvi.graphics.base.savefig，
+  # 把扩展名改成 .svg —— matplotlib 直接写矢量 SVG，无需再转 PDF。
 ```
 
 ### 3.5 踩过的坑（重要）
@@ -109,8 +114,8 @@ jcvi.compara.synteny depth --histogram --qbed {s}.bed --sbed {t}.bed {s}.{t}.anc
 | `FileNotFoundError: 'G.bed'` | jcvi 用 `.` 切分文件名，基因组 ID 带 `.`（`..._v1.1`）会截断 | `safe()` 把 `.` 换成 `_`，在运行目录建同名软链给 jcvi 用；JSON 里仍保留真实 ID |
 | `A total of 0 anchor was found` | `blastfilter` 去掉了 `.1` 后缀，而 BED 里仍是 `.1`，名字全部对不上 | BED 写基因级 ID（去后缀） |
 | `mcscan` 打印帮助后退出 | `synteny mcscan` 需要 `bed + anchors` 两个参数，不是生成 blocks 的命令 | 改用 `synteny screen` 生成 `.anchors.new/.simple` |
-| `graphics.synteny` 只画出一条染色体 | 该命令是**单染色体对**图；且 layout 必须带第 8 列 label | 整基因组改用 `graphics.karyotype` |
-| karyotype `ZeroDivisionError` / Size empty | `seqids` 文件必须**逗号分隔**，空格会被当成一个 ID | `",".join(...)` |
+| dotplot 染色体名显示成 "C01" | jcvi 默认 `chpf` 会把 seqid 截断成首字母+数字 | 加 `--nochpf`，显示 bed 里的真实染色体 ID |
+| depth 图标题是基因组全名 | jcvi 用 bed 文件名作为基因组名 | 传 `source.bed` / `target.bed` 别名软链 |
 | 输出写到了 `input/results/...` | 脚本中途 `chdir(pep_dir)`，Snakemake 传的是相对路径 | 进 `main()` 先把 `--out-json/--image-out` 转绝对路径 |
 
 ---
@@ -141,9 +146,8 @@ jcvi.compara.synteny depth --histogram --qbed {s}.bed --sbed {t}.bed {s}.{t}.anc
   ],
 
   "figures": {
-    "karyotype": "data:image/png;base64,iVBORw0KGgo...",
-    "dotplot":   "data:image/png;base64,iVBORw0KGgo...",
-    "depth":     "data:image/png;base64,iVBORw0KGgo..."
+    "dotplot":   "data:image/svg+xml;base64,PHN2ZyB4bWxucz0i...",
+    "depth":     "data:image/svg+xml;base64,PHN2ZyB4bWxucz0i..."
   },
 
   "gene_index": {
@@ -157,14 +161,14 @@ jcvi.compara.synteny depth --histogram --qbed {s}.bed --sbed {t}.bed {s}.{t}.anc
 
 - `sankey`：染色体级流向；`value` 为该染色体对上的共线性基因数（取块内两侧基因数的较小值）。
 - `blocks`：基因级共线性块（`.anchors.new` 解析结果）。
-- `figures`：三张 jcvi 图，均为 base64 PNG（data URI）：
-  - `karyotype`：整基因组双轨共线性图；
-  - `dotplot`：锚点散点图（anchor dot plot，source × target）；
-  - `depth`：共线性深度直方图（PDF→PNG）。
-  同时对应的 PNG 文件也写入 `results/synteny/{source}_to_{target}/figures/{karyotype,dotplot,depth}.png`，前端可直接 `<img>` 或 `el-image` 缩放预览。
+- `figures`：两张 jcvi 图，均为 base64 **矢量 SVG**（data URI）：
+  - `dotplot`：锚点散点图（anchor dot plot，source × target），坐标轴为真实染色体 ID；
+  - `depth`：共线性深度直方图，图中基因组名显示为 source / target。
+  SVG 内文字以字形路径（glyph path）内嵌，不依赖外部字体；前端 `<img>` / `el-image`
+  放大不糊。同时对应文件也写入 `results/synteny/{source}_to_{target}/figures/{dotplot,depth}.svg`。
 - `gene_index`：基因 → 位置 + 所属块 + 块内顺序；微共线性 API 全靠它做 O(1) 查询。
 
-本测试对实测：`blocks=1677`、`gene_index=111547`、sankey `nodes=53`、`links=472`。各张 `figures` 体积：karyotype ≈ 375 KB，dotplot ≈ 230 KB，depth ≈ 20 KB。各段 JSON 体积：sankey ≈ 41 KiB，blocks ≈ 4.3 MiB，gene_index ≈ 15.6 MiB。
+本测试对实测：`blocks=1677`、`gene_index=111547`、sankey `nodes=53`、`links=472`。各张 `figures` 体积（base64 前）：dotplot ≈ 1.3 MB，depth ≈ 45 KB。各段 JSON 体积：sankey ≈ 41 KiB，blocks ≈ 4.3 MiB，gene_index ≈ 15.6 MiB。
 
 ---
 
@@ -183,7 +187,7 @@ jcvi.compara.synteny depth --histogram --qbed {s}.bed --sbed {t}.bed {s}.{t}.anc
 | `chromosome` | 否 | 只看锚定在该 source 染色体上的块（此时一定返回 `blocks`） |
 | `include_blocks` | 否 | `true` 时返回完整 `blocks`（约 4.3 MiB，默认不返回） |
 
-返回：`source_id, target_id, chromosome, block_count, gene_count, sankey, figures`（三张图的 base64 PNG），按需带 `blocks`。
+返回：`source_id, target_id, chromosome, block_count, gene_count, sankey, figures`（两张图的 base64 data URI），按需带 `blocks`。
 
 - 该端点**不再查询 SyRI 的 `genome_synteny` 表**，也不再使用 `Variation_type`。
 - 未预计算时返回 `404`，并附带当前可用配对的 `pairs` 列表。
@@ -317,7 +321,7 @@ print(c.get('/CottonOGD_api/api/v1/synteny/micro/?gene_ids=Ghir_A01G000030.1').j
   - `emphasis.focus = 'adjacency'`，悬停高亮相邻流；
   - `tooltip` 显示 `source → target : value 个共线基因`；
   - 染色体节点按自然顺序排序（A01…A13，D01…D13）。
-- 若同时展示 jcvi 原图：`<img :src="figures.karyotype">`（后端已生成三张图，无需前端绘图），配合 `el-image` 缩放预览；dotplot 用 `figures.dotplot`，depth 直方图用 `figures.depth`。
+- 若同时展示 jcvi 原图：dotplot 用 `<img :src="figures.dotplot">`，depth 直方图用 `figures.depth`（后端已生成两张图，无需前端绘图），配合 `el-image` 缩放预览。
 
 ### 6.2 微共线性
 
@@ -360,8 +364,7 @@ print(c.get('/CottonOGD_api/api/v1/synteny/micro/?gene_ids=Ghir_A01G000030.1').j
 - [x] jcvi 1.6.9（backend venv）离线跑通蛋白级 MCscan。
 - [x] 复用 `pro_longest.fasta` + `genes.fixed.gff`，无大文件复制。
 - [x] Snakemake 预计算产出 `synteny.json`（Sankey + blocks + gene_index + base64 图）。
-- [x] 整基因组 karyotype 图（26 条染色体 × 2 基因组，共线性带正常）。
-- [x] 额外图形：dotplot（锚点散点图）+ depth 深度直方图（PDF→PNG），均写 `figures/` 并 base64 内嵌。
+- [x] 图形：dotplot（锚点散点图，真实染色体 ID）+ depth 深度直方图（矢量 SVG，图上显示 source/target），均写 `figures/` 并 base64 内嵌。
 - [x] `genome_synteny` 完全切换为 jcvi 数据，移除 SyRI 分支。
 - [x] `microsynteny`、`synteny_block`、`synteny_pairs` API；`manage.py check` 与冒烟测试通过。
 

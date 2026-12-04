@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """统一注释导入脚本：uniprot + interproscan(domain) + eggnog 三来源，共享同一套内联关联结构。
 
+【边界说明 / 仅限旧全局数据】
+本脚本只服务**旧全局布局**的一次性导入：SequenceIDs.txt 内部ID映射、
+uniprot best_hits.m8 + unique_proteins_map.txt、全局 inspr6.tsv、
+全局 eggnog.emapper.annotations。新数据（WorkFile 单基因组产物）一律走
+`import_functional_annotation.py` -> `server/annotations/functional.py`，
+不要用本脚本。eggNOG 的 best-OG 选择规则复用 functional._pick_eggnog_og，
+与现行导入保持一致（一基因一最佳 OG）。
+
 统一结构（与 uniprot 现有 gene_annotation_v2 一致）：
 - annotation_entry：source + accession 唯一（公共注释实体）
 - gene_annotation_v2：gene_id（genemaster.id）+ annotation_entry_id + source_id + 证据字段（evalue/score/hit_rank/extra）
@@ -411,21 +419,16 @@ def pre_scan_interpro():
             accession = row[4].strip()
             if not accession or accession == '-':
                 continue
-            database = row[3].strip() if len(row) > 3 else ''
-            ipr_id = row[11].strip() if len(row) > 11 and row[11] != '-' else ''
-            ipr_desc = row[12].strip() if len(row) > 12 and row[12] != '-' else ''
-            # 保留原始坐标与证据字段（Start/Stop 供结构域可视化，evalue 落证据列）
+
             def _col(i):
                 v = row[i].strip() if len(row) > i else ''
                 return '' if v == '-' else v
+            # 三级体系只需要：分析库 + 签名 + 签名描述 + IPR + IPR 描述；
+            # 坐标/Score/E-value/GO/Pathway 不存储
             extra = json.dumps(
-                {'database': database, 'ipr_id': ipr_id, 'ipr_desc': ipr_desc,
-                 'query_internal': internal_id,
-                 'signature_accession': accession,
-                 'start': _col(6), 'stop': _col(7),
-                 'evalue': _col(8), 'status': _col(9), 'date': _col(10),
-                 'go_annotations': _col(13), 'pathway_annotations': _col(14),
-                 'md5': _col(1), 'sequence_length': _col(2)},
+                {'database': _col(3), 'sig_desc': _col(5),
+                 'ipr_id': _col(11), 'ipr_desc': _col(12),
+                 'query_internal': internal_id},
                 ensure_ascii=False)
             internal_to_rows[internal_id].append((accession, extra))
     print(f'  扫描行数: {line_count}, 涉及内部ID: {len(internal_to_rows)}')
@@ -464,7 +467,13 @@ def pre_scan_eggnog(genome_names):
 
 
 def _pre_scan_eggnog_global(path):
-    """一次性解析全局 eggnog annotations（query=内部ID），返回 internal_id→OG 列表。"""
+    """一次性解析全局 eggnog annotations（query=内部ID），返回 internal_id→OG 列表。
+
+    与 functional.py 的现行规则一致：每基因只保留按 max_annot_lvl taxid
+    选出的**唯一最佳 OG**（无匹配时回退首个 OG），而不是全部 OG。
+    """
+    from CottonOGD.server.annotations.functional import _pick_eggnog_og
+
     print(f'一次性预扫描全局 eggnog annotations（query=内部ID）: {path}')
     internal_to_og = defaultdict(list)
     data_lines = 0
@@ -497,15 +506,19 @@ def _pre_scan_eggnog_global(path):
                 {'query_internal': internal_id,
                  'evalue': row[2] if len(row) > 2 else ''},
                 ensure_ascii=False)
-            seen_og = set()
-            for og_full in [o.strip() for o in og_raw.split(',') if o.strip()]:
-                og_id = og_full.split('@')[0].strip()
-                # 同一 OG 会在多个分类层级重复出现（KOG1362@1|root, KOG1362@2759|...），去重
-                if not og_id or og_id == '-' or og_id in seen_og:
-                    continue
-                seen_og.add(og_id)
+            # best-OG 选择：按 max_annot_lvl 的 taxid 挑唯一 OG，与
+            # functional.import_eggnog 注入规则一致；无匹配回退首个 OG。
+            max_lvl = row[5].strip() if len(row) > 5 else ''
+            best_og = _pick_eggnog_og(og_raw, max_lvl)
+            if best_og is None:
+                og_ids = [
+                    p.split('@')[0].strip()
+                    for p in og_raw.split(',') if p.strip()]
+                og_ids = [o for o in og_ids if o and o != '-']
+                best_og = og_ids[0] if og_ids else None
+            if best_og:
                 internal_to_og[internal_id].append(
-                    (og_id, evalue, score, extra))
+                    (best_og, evalue, score, extra))
             data_lines += 1
     print(f'  数据行: {data_lines}, 覆盖内部ID: {len(internal_to_og)}')
     return dict(internal_to_og)
@@ -515,38 +528,42 @@ def _pre_scan_eggnog_global(path):
 # 2) 导入 interproscan（使用预扫描数据）
 # ===========================================================================
 def import_interpro(source_map, internal_to_dbids, internal_to_rows):
-    """InterProScan：内部ID -> 基因，accession 取 tsv 第5列。内部扫描只做一次。"""
-    print('\n===== 导入 interproscan =====')
-    domain_hits = []
-    seen_hits = set()
-    matched_lines = 0
+    """InterProScan：内部ID -> 基因，交给三级流水线去重/关联/写入。
 
+    每个 InterProScan 成员库各写一行 annotation_source（pfam/cdd/smart/...），
+    级别由 source.level 标注；L1（IPR）统一写 source='interproscan'（level='L1'）。
+    不存储坐标/Score/E-value/GO/Pathway；L2/L3 仅用 extra.ipr 关联同一基因的 L1。
+    """
+    print('\n===== 导入 interproscan（三级） =====')
+    from CottonOGD.server.annotations.interproscan import build_tiers, store_tiers
+
+    records = []
+    matched_lines = 0
     for internal_id, dbids in internal_to_dbids.items():
         rows = internal_to_rows.get(internal_id)
         if not rows:
             continue
         for accession, extra_json in rows:
             matched_lines += 1
+            extra = json.loads(extra_json)
             for dbid in dbids:
-                # 同一签名在不同坐标出现视为不同匹配，保留原始记录（含 start/stop）
-                key = (dbid, accession, extra_json)
-                if key in seen_hits:
-                    continue
-                seen_hits.add(key)
-                domain_hits.append((dbid, accession, None, None, None, extra_json))
+                records.append({
+                    'protein_accession': str(dbid),
+                    'analysis': extra.get('database') or '',
+                    'signature_accession': accession,
+                    'signature_description': extra.get('sig_desc') or '',
+                    'interpro_accession': extra.get('ipr_id') or '',
+                    'interpro_description': extra.get('ipr_desc') or '',
+                })
 
-    print(f'  匹配行: {matched_lines}')
-    hits = dedup_hits(domain_hits)
-    accs = list({h[1] for h in hits})
-    acc_to_id = ensure_entries('interproscan', accs, source_map)
-    resolved_hits = []
-    for gene_dbid, acc, evalue, score, hit_rank, extra in hits:
-        entry_id = acc_to_id.get(acc)
-        if entry_id:
-            resolved_hits.append((gene_dbid, entry_id, evalue, score, hit_rank, extra))
-    gene_ids = list({h[0] for h in resolved_hits})
-    inserted = write_records(source_map, resolved_hits, gene_ids, source_map['interproscan'], 5000)
-    print(f'  interproscan 插入完成: {inserted}')
+    print(f'  匹配行: {matched_lines}, 记录: {len(records)}')
+    tiers = build_tiers(records)
+    gene_ids = {int(r['protein_accession']) for r in records}
+    stats = store_tiers(tiers, gene_id_map=None, replace_gene_ids=gene_ids)
+    inserted = stats['l1_rows'] + stats['l2_rows'] + stats['l3_rows']
+    print(f'  interproscan 插入完成: {inserted} '
+          f'(L1={stats["l1_rows"]}, L2={stats["l2_rows"]}, '
+          f'L3={stats["l3_rows"]}, unmapped={stats["skipped_unmapped"]})')
     return inserted
 
 
@@ -554,7 +571,9 @@ def import_interpro(source_map, internal_to_dbids, internal_to_rows):
 # 3) 导入 eggnog（仅读该基因组自己的 emapper.annotations）
 # ===========================================================================
 def import_eggnog_for_genome(source_map, protein_to_dbid, anno_paths):
-    """eggNOG：query=原始蛋白ID，accession=OG id（去 @tax 后缀）。"""
+    """eggNOG：query=原始蛋白ID，accession=最佳 OG id（functional._pick_eggnog_og 规则）。"""
+    from CottonOGD.server.annotations.functional import _pick_eggnog_og
+
     print(f'\n===== 导入 eggnog（{len(anno_paths)} 个文件）=====')
     og_hits = []
     seen_hits = set()
@@ -576,28 +595,33 @@ def import_eggnog_for_genome(source_map, protein_to_dbid, anno_paths):
                 og_raw = row[4].strip()
                 if not og_raw or og_raw == '-':
                     continue
-                for og_full in [o.strip() for o in og_raw.split(',') if o.strip()]:
-                    og_id = og_full.split('@')[0].strip()
-                    if not og_id or og_id == '-':
-                        continue
-                    acc = og_id
-                    evalue = None
-                    score = None
-                    try:
-                        if row[2] and row[2] != '-': evalue = float(row[2])
-                    except:
-                        pass
-                    try:
-                        if row[3] and row[3] != '-': score = float(row[3])
-                    except:
-                        pass
-                    extra = {'query': query, 'evalue': row[2] if len(row) > 2 else ''}
-                    key = (dbid, acc)
-                    if key in seen_hits:
-                        continue
-                    seen_hits.add(key)
-                    og_hits.append((dbid, acc, evalue, score, None,
-                                    json.dumps(extra, ensure_ascii=False)))
+                # 一基因一最佳 OG（与 functional.py 现行导入一致）
+                max_lvl = row[5].strip() if len(row) > 5 else ''
+                acc = _pick_eggnog_og(og_raw, max_lvl)
+                if acc is None:
+                    og_ids = [p.split('@')[0].strip()
+                              for p in og_raw.split(',') if p.strip()]
+                    og_ids = [o for o in og_ids if o and o != '-']
+                    acc = og_ids[0] if og_ids else None
+                if not acc:
+                    continue
+                evalue = None
+                score = None
+                try:
+                    if row[2] and row[2] != '-': evalue = float(row[2])
+                except:
+                    pass
+                try:
+                    if row[3] and row[3] != '-': score = float(row[3])
+                except:
+                    pass
+                extra = {'query': query, 'evalue': row[2] if len(row) > 2 else ''}
+                key = (dbid, acc)
+                if key in seen_hits:
+                    continue
+                seen_hits.add(key)
+                og_hits.append((dbid, acc, evalue, score, None,
+                                json.dumps(extra, ensure_ascii=False)))
 
     hits = dedup_hits(og_hits)
     accs = list({h[1] for h in hits})

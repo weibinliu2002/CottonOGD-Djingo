@@ -2,11 +2,7 @@
 
 if module_enabled("blast"):
     rule build_blast_db:
-        """为 BLAST 建四类库。
-
-        输入: publish 完成标记 + 三类最长序列（genome/mrna/cds 取自发布目录）。
-        输出: blast/blast.done（库文件写入 config.paths.blast_db）。
-        """
+        """为 BLAST 建四类库。"""
         input:
             publish=os.path.join(RESULTS_DIR, "{species}", "publish", "publish.done"),
             pro_longest=os.path.join(RESULTS_DIR, "{species}", "longest", "pro_longest.fasta"),

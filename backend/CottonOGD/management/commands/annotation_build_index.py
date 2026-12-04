@@ -69,6 +69,9 @@ class Command(BaseCommand):
             help='仅构建指定来源（uniprot/interproscan/eggnog/unifire）')
         parser.add_argument('--batch-size', type=int, default=20000,
             help='每批写入字典条数，避免大内存（默认 20000）')
+        parser.add_argument('--merge-json',
+            help='追加条目 JSON（{"accession": "description"}），仅用于 interproscan，'
+                 '例如 IPR 级描述（accession=IPRxxxxxx）')
         return parser
 
     def add_arguments(self, parser):
@@ -88,6 +91,16 @@ class Command(BaseCommand):
             sources = [source]
         version = options['version']
         batch_size = max(1, min(int(options['batch_size'] or 20000), 100000))
+        self._merge_terms = {}
+        merge_json = options.get('merge_json')
+        if merge_json:
+            with open(merge_json, 'r', encoding='utf-8') as fh:
+                self._merge_terms = {
+                    str(k).strip(): str(v or '').strip()
+                    for k, v in json.load(fh).items() if str(k).strip()
+                }
+            self.stdout.write(
+                f'[build] 追加条目: {len(self._merge_terms)} 条（{merge_json}）')
 
         ids_dir = os.path.join(settings.BASE_DIR, 'temp', 'annotation_index_ids')
         os.makedirs(ids_dir, exist_ok=True)
@@ -178,6 +191,24 @@ class Command(BaseCommand):
         with open(ids_file, 'r', encoding='utf-8') as fh:
             data = json.load(fh)
         entries = data.get('details', [])
+        if source == 'interproscan' and getattr(self, '_merge_terms', None):
+            existing = {
+                str(e.get('accession', '')).strip()
+                for e in entries if isinstance(e, dict)
+            }
+            added = 0
+            for acc, desc in self._merge_terms.items():
+                if acc in existing:
+                    continue
+                existing.add(acc)
+                entries.append({
+                    'accession': acc, 'name': desc, 'description': desc,
+                    'category': 'interproscan',
+                    'metadata': {'interproscan': True, 'database': 'InterPro',
+                                 'accession': acc},
+                })
+                added += 1
+            self.stdout.write(f'[build] interproscan 追加 IPR 条目: {added} 条')
         if not entries:
             raise ValueError(f'{source} 未提取到任何条目')
 

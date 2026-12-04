@@ -70,8 +70,8 @@
         <div class="main-content">
           <div class="toolbar" v-if="newickStr">
             <el-radio-group v-model="layoutMode" size="small" @change="onLayoutChange">
-              <el-radio-button label="rect">矩形</el-radio-button>
-              <el-radio-button label="radial">环形</el-radio-button>
+              <el-radio-button value="rect">矩形</el-radio-button>
+              <el-radio-button value="radial">环形</el-radio-button>
             </el-radio-group>
             <el-divider direction="vertical" />
             <el-button-group>

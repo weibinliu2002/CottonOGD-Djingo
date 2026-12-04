@@ -13,7 +13,7 @@
 cd WorkFile
 
 # 环境
-/data/wbliu/soft/home/.conda/envs/snakemake/bin/snakemake --version   # 9.6.2
+/data/web/CottonOGD/OGD/backend/venv/bin/snakemake --version   # 9.6.2
 /data/web/CottonOGD/OGD/backend/venv/bin/python -V          # 流程 Python
 
 # 全流程 DAG 预演（不执行）

@@ -16,14 +16,11 @@ Future incremental strategy (see README):
   2. add all remaining species with `orthofinder --assign ... --core ...`;
   3. for new species use the same `--assign`/`--core` flow instead of a full
      rerun. Note: OrthoFinder 3.x `-op` only prepares input files; it does not
-     append species, so it must not be used for incremental updates.
-"""
+     append species, so it must not be used for incremental updates."""
 
 rule prepare_orthofinder_inputs:
     """汇总各基因组的最长蛋白序列到 OrthoFinder 聚合输入目录。
 
-    输入: 各 genome 的 longest/pro_longest.fasta；
-    输出: results/orthofinder/input/（跨基因组产物，留在 RESULTS_ROOT）。
 
     I/O 契约固定后，以后启用本分支无需他处改动：
       input : 一个最长蛋白 FASTA 目录（每物种一个）
@@ -33,14 +30,20 @@ rule prepare_orthofinder_inputs:
       1. 先在核心物种集上跑一次全量分析；
       2. 其余物种用 `orthofinder --assign ... --core ...` 加入；
       3. 新物种同理用 `--assign`/`--core`，不做全量 rerun。注意 OrthoFinder 3.x
-         的 `-op` 只准备输入文件，不追加物种，不可用于增量更新。
-    """
+         的 `-op` 只准备输入文件，不追加物种，不可用于增量更新。"""
     output:
         # OrthoFinder 聚合目录是跨基因组的产物，留在 results/ 根（RESULTS_ROOT）。
         directory(os.path.join(RESULTS_ROOT, "orthofinder", "input")),
     params:
+        # 用净化后的蛋白（internal stop 已替换为 X）：与 InterProScan 使用同一
+        # 份 <prefix>.sanitized.fasta，保证跨工具输入一致。若某物种尚未跑过
+        # InterProScan（无 sanitized 文件），回退到原始 pro_longest.fasta。
         longest=lambda w: [
-            os.path.join(RESULTS_DIR, s["id"], "longest", "pro_longest.fasta")
+            os.path.join(RESULTS_DIR, s["id"], "annotation", "interproscan",
+                         f"{s['id']}.sanitized.fasta")
+            if os.path.exists(os.path.join(RESULTS_DIR, s["id"], "annotation",
+                                           "interproscan", f"{s['id']}.sanitized.fasta"))
+            else os.path.join(RESULTS_DIR, s["id"], "longest", "pro_longest.fasta")
             for s in SAMPLES
         ],
     threads: 1
@@ -51,17 +54,13 @@ rule prepare_orthofinder_inputs:
         set -euo pipefail
         mkdir -p {output}
         for f in {params.longest}; do
-            ln -sf "$(readlink -f "$f")" "{output}/$(basename "$(dirname "$(dirname "$f")")").pro.fa"
+            ln -sf "$(readlink -f "$f")" "{output}/$(basename "$(dirname "$(dirname "$f")")").fa"
         done
         """
 
 
 rule orthofinder:
-    """运行 OrthoFinder 计算直系同源基因组。
-
-    输入: prepare_orthofinder_inputs 产生的 input 目录；
-    输出: results/orthofinder/{results,orthofinder.done}。
-    """
+    """运行 OrthoFinder 计算直系同源基因组。"""
     input:
         proteins=os.path.join(RESULTS_ROOT, "orthofinder", "input"),
     output:
@@ -71,6 +70,7 @@ rule orthofinder:
         orthofinder=TOOLS["orthofinder"],
         threads=module_opt("orthofinder", "threads", 32),
         search=module_opt("orthofinder", "search", "diamond"),
+        coreresult=module_opt('orthofinder,'data','/data/web/CottonOGD/OGD/backend/data/Orthofinder')
     threads: module_opt("orthofinder", "threads", 32)
     resources:
         mem_mb=resource("orthofinder", "mem_mb") or 64000
@@ -78,7 +78,7 @@ rule orthofinder:
         """
         set -euo pipefail
         mkdir -p {params.outdir}
-        {params.orthofinder} -f {input.proteins} -t {params.threads} \
+        {params.orthofinder} -assign {input.proteins} -core {params.coreresult} -t {params.threads} \
             -a {params.threads} -S {params.search} -o {params.outdir}
         touch {output.done}
         """

@@ -1,10 +1,7 @@
 """每个基因取最长序列，调用用户脚本 longest_protein_by_gene.py。
 
 三个 rule 分别处理 pro / cds / mrna：
-  输入: sequences/{pro,cds,mrna}.fa + genes.fixed.gff
-  输出: longest/{pro,cds,mrna}_longest.fasta + 未映射清单 + stats.json
-可选 check_longest 汇总三者 ID 一致性。
-"""
+可选 check_longest 汇总三者 ID 一致性。"""
 
 _LONGEST_TOOL = TOOLS["longest_protein_by_gene"]
 

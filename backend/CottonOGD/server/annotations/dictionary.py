@@ -26,8 +26,7 @@ from CottonOGD.server import annotation_index as idx
 
 logger = logging.getLogger(__name__)
 
-DICT_SOURCES = ('uniprot', 'interproscan', 'eggnog', 'unifire',
-                'go', 'ko', 'pathway')
+DICT_SOURCES = ('uniprot', 'interproscan', 'eggnog', 'go', 'ko', 'pathway')
 
 DOMAIN_NAMESPACES = (
     'PF', 'SM', 'CDD', 'PTHR', 'SSF', 'G3DSA', 'PIRSF', 'TIGR',
@@ -199,9 +198,14 @@ def gene_annotations(db_id: int, source: str) -> dict:
         source_name = row[8]
         by_source.setdefault(source_name, []).append(row)
 
+    # InterProScan 各成员库 source（pfam/cdd/... 及 interproscan=IPR）共用同字典
+    from CottonOGD.server.annotations.interproscan.config import SOURCE_LEVELS
+    interpro_sources = ('interproscan', *SOURCE_LEVELS)
     annotations = []
     for source_name, source_rows in by_source.items():
-        if source_name not in DICT_SOURCES:
+        dict_source = ('interproscan' if source_name in interpro_sources
+                       else source_name)
+        if dict_source not in DICT_SOURCES:
             for row in source_rows:
                 annotations.append({
                     'source': source_name,
@@ -216,7 +220,7 @@ def gene_annotations(db_id: int, source: str) -> dict:
                 })
             continue
         accessions = [row[7] for row in source_rows]
-        dict_result = lookup_many(source_name, accessions)
+        dict_result = lookup_many(dict_source, accessions)
         entry_map = {
             e['accession']: e
             for e in (dict_result.get('results') or [])
@@ -294,7 +298,9 @@ def orthogroup_annotations(og_id: str, source: str) -> dict:
 
     annotations = []
     for source_name, source_rows in by_source.items():
-        if source_name not in DICT_SOURCES:
+        dict_source = ('interproscan' if source_name in (
+            'interproscan', *SOURCE_LEVELS) else source_name)
+        if dict_source not in DICT_SOURCES:
             for accession, gene_count in source_rows:
                 annotations.append({
                     'source': source_name,
@@ -305,7 +311,7 @@ def orthogroup_annotations(og_id: str, source: str) -> dict:
                 })
             continue
         accessions = [r[0] for r in source_rows]
-        dict_result = lookup_many(source_name, accessions)
+        dict_result = lookup_many(dict_source, accessions)
         entry_map = {
             e['accession']: e
             for e in (dict_result.get('results') or [])

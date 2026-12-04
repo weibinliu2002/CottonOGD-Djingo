@@ -3,18 +3,18 @@
     <!-- 工具栏 -->
     <div class="viewer-toolbar">
       <el-radio-group v-model="currentStyle" size="small" @change="updateStyle">
-        <el-radio-button label="cartoon">Cartoon</el-radio-button>
-        <el-radio-button label="stick">Stick</el-radio-button>
-        <el-radio-button label="sphere">Sphere</el-radio-button>
-        <el-radio-button label="line">Line</el-radio-button>
-        <el-radio-button label="cross">Cross</el-radio-button>
+        <el-radio-button value="cartoon">Cartoon</el-radio-button>
+        <el-radio-button value="stick">Stick</el-radio-button>
+        <el-radio-button value="sphere">Sphere</el-radio-button>
+        <el-radio-button value="line">Line</el-radio-button>
+        <el-radio-button value="cross">Cross</el-radio-button>
       </el-radio-group>
 
       <el-radio-group v-model="currentColorScheme" size="small" @change="updateStyle" class="ml-2">
-        <el-radio-button label="spectrum">Spectrum</el-radio-button>
-        <el-radio-button label="element">Element</el-radio-button>
-        <el-radio-button label="ss">Secondary</el-radio-button>
-        <el-radio-button label="chain">Chain</el-radio-button>
+        <el-radio-button value="spectrum">Spectrum</el-radio-button>
+        <el-radio-button value="element">Element</el-radio-button>
+        <el-radio-button value="ss">Secondary</el-radio-button>
+        <el-radio-button value="chain">Chain</el-radio-button>
       </el-radio-group>
 
       <el-button-group class="ml-2">
