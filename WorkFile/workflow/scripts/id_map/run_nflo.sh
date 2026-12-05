@@ -109,7 +109,6 @@ cd "$NXF_LAUNCH_DIR" || exit 1
     -resume \
     -w "$NXF_WORK_DIR" \
     -c "$NXF_LAUNCH_DIR/nextflow.config" \
-    -profile conda \
     --source "$SOURCE" \
     --target "$TARGET" \
     --aligner "$ALIGNER" \

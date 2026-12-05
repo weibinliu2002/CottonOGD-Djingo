@@ -149,6 +149,31 @@ id_map:
   nflo_mem_mb: 64000
 
 # ---------------------------------------------------------------------------
+# sv module: 成对基因组结构变异（mm2plus + SyRI）
+# 配对与 id_map 相同，只比同倍性（diploid×diploid、allotetraploid×allotetraploid）。
+# 产物: results/sv/{source}_vs_{target}/{syri.out,syri.summary,syri.vcf}
+# ---------------------------------------------------------------------------
+sv:
+  enabled: true
+  results_dir: results/sv
+  genome_dir: /data/web/CottonOGD/OGD/backend/data/Genome/genome
+  species_dir: /data/web/CottonOGD/OGD/WorkFile/data/species
+  pairs_tsv: metadata/cotton_core_liftover_pairs.tsv
+  pairs: all                      # test | all | 显式 (source, target) 列表
+  test_pairs:
+  - [G.hirsutumAD1_TM-1_HAU_v1.1, G.hirsutumAD1_TM-1_HAU_v1]
+  seqkit_bin: /home/web/bin/seqkit
+  # 剔除 scaffold/contig 与细胞器（叶绿体、线粒体），只留染色体
+  exclude_pattern: 'sca|tig|chloroplast|mitochondrion|plastid'
+  mm2plus_bin: /home/web/bin/mm2plus
+  syri_bin: /data/wbliu/soft/syri-1.8.2/syri_env/bin/syri
+  mm2plus_opts: "-cx asm5 --eqx -cs=long"
+  mm2plus_threads: 20
+  syri_nc: 8
+  keep_paf: true
+  mem_mb: 64000
+
+# ---------------------------------------------------------------------------
 # MEME motif discovery（每个基因组独立跑 iTAK 家族/亚家族）
 # ---------------------------------------------------------------------------
 # 每个基因组的 TF/TR/激酶序列分别按家族、亚家族分组，逐组独立做 motif

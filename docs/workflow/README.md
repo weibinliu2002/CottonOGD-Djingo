@@ -35,6 +35,12 @@ results/genome/{species}/
 ├── meme/{groups.tsv,results/**,meme.done}
 └── upload/upload_report.json
 results/summary.tsv / summary.html    # 跨物种汇总
+
+# 成对结构变异（sv 模块，与 id_map 同一套 pairs，仅同倍性比较）
+results/sv/
+├── input/{genome}.chrom.fa           # 染色体级、自然排序后的 FASTA
+├── {source}_vs_{target}/{syri.out,syri.summary,syri.vcf,alignment.paf.gz}
+└── logs/
 ```
 
 模块开关（`config.yaml`）：
@@ -50,6 +56,7 @@ results/summary.tsv / summary.html    # 跨物种汇总
 | MEME | `config.meme.enabled` | 开 |
 | id_map | `config.id_map.enabled` | 开 |
 | synteny | `config.synteny.enabled` | 开 |
+| sv | `config.sv.enabled` | 开 |
 
 `rule all` 中的 meme / phylogeny / orthofinder 目标按开关条件追加，未启用时其规则文件
 不会被 `include`，聚合目标（`meme_species_all` / `itak_phylogeny_all`）也不会定义。
@@ -161,6 +168,8 @@ GFF3 在实际数据中的已知形态（`prepare_gff.py` 按此处理）：
 | `build_chain_index` | `id_map/build_chain_index.py` | 全部 validation → chain_index.tsv |
 | `prepare_synteny_input` | `synteny/prepare_synteny_input.py` | pro_longest+gff → pep/bed |
 | `run_synteny` | `synteny/calc_synteny_data.py` | pep/bed → synteny.json + 图 |
+| `prepare_sv_genome` | `seqkit grep/sort` | genome → 染色体级自然排序 FASTA（替代旧 pre_fasta.R） |
+| `run_sv_pair` | `sv/run_sv.sh` | 两染色体级 FASTA → syri.out/summary/vcf（+ alignment.paf.gz） |
 
 独立工具（不被 rule 调用）：
 

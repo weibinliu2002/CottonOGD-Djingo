@@ -1,7 +1,8 @@
 # CottonOGD 基因组结构变异（Genome SV）数据存储设计说明
 
-> 状态：**已落地（2026-12-01 依代码核对）** · 设计稿日期：2026-11-13
-> 落地现状：模型见 `backend/CottonOGD/models.py`（`syri_sr` / `syri_seq` / `variation_set` /
+> 状态：**已落地（2026-12-01 依代码核对；2026-12-05 成对 SV 计算并入 WorkFile 流程）** · 设计稿日期：2026-11-13
+> 落地现状：成对 SV 由 `WorkFile/workflow/rules/sv.smk` 计算；
+> 模型见 `backend/CottonOGD/models.py`（`syri_sr` / `syri_seq` / `variation_set` /
 > `variant` / `variant_genotype` / `variant_population` / `variation_file` / `gwas_*`），
 > 迁移为 `0058_populationsinfo_variationset_genomepair_snpstat_and_more.py` 与
 > `0059_gwastrait_gwasaccession_gwasassociation_and_more.py`；接口契约见
@@ -12,14 +13,18 @@
 
 ## 1. 我们的数据是什么：SyRI 成对基因组比较
 
-结构变异（SV）数据由 `Script/script/SV/SV.sh` 管线产生：
+结构变异（SV）数据由 WorkFile Snakemake 流程的 `sv` 模块产生
+（`WorkFile/workflow/rules/sv.smk`；历史独立脚本见 `Script/script/SV/SV.sh`）：
 
 ```
-pre_fasta.R（过滤 scaffold、排序染色体）
-  → minimap2 -ax asm5 --eqx（参考基因组 × 查询基因组）
-  → samtools sort
-  → syri -F B
+seqkit（替代 pre_fasta.R：过滤 scaffold/contig、自然排序染色体）
+  → mm2plus -cx asm5 --eqx -cs=long（参考基因组 × 查询基因组，输出 PAF）
+  → syri -F P（PAF 输入，产出 syri.out / syri.summary / syri.vcf）
 ```
+
+配对沿用 `metadata/cotton_core_liftover_pairs.tsv`（与 id_map 一致），但只在
+同一倍性内比较（allotetraploid×allotetraploid、diploid×diploid）；四倍体与
+二倍体暂不比较。产物位于 `WorkFile/results/sv/{ref}_vs_{query}/`。
 
 每个"参考基因组 × 查询基因组"一对，产出一组文件（以 test 目录 TM-1 × Jin668 单条染色体 A01 为例）：
 

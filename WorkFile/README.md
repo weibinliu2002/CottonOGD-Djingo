@@ -42,7 +42,7 @@ snakemake --cores 8 --configfile config.yaml --config species_filter=<species_id
 见 `config.yaml`：`modules.functional_annotation`（eggnog/itak 开，
 uniprot/interproscan 关）、`modules.jbrowse`、`modules.blast`、`modules.te`（关）、
 `upload`、`orthofinder`（占位关）、`phylogeny`（关）、`meme`（开）、
-`id_map`（开）、`synteny`（开）。
+`id_map`（开）、`synteny`（开）、`sv`（开）。
 
 ## 目录
 

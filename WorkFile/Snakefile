@@ -99,6 +99,9 @@ if config.get("id_map", {}).get("enabled", False):
 if config.get("synteny", {}).get("enabled", False):
     include: "workflow/rules/synteny.smk"
 
+if config.get("sv", {}).get("enabled", False):
+    include: "workflow/rules/sv.smk"
+
 # ---------------------------------------------------------------------------
 # Late-bound targets from conditionally included modules
 # ---------------------------------------------------------------------------
@@ -111,6 +114,10 @@ if config.get("synteny", {}).get("enabled", False):
 # validation + chain index + summary), so the default run includes them.
 if config.get("id_map", {}).get("enabled", False):
     _analysis_targets.extend(_all_id_map_targets)
+
+# sv: every configured same-ploidy pair's syri.out plus the aggregate index.
+if config.get("sv", {}).get("enabled", False):
+    _analysis_targets.extend(_sv_targets)
 
 # meme: one independent target per species; each target reads that species'
 # pre-split iTAK FASTA files and runs its own family/subfamily groups.
