@@ -38,9 +38,10 @@ results/summary.tsv / summary.html    # 跨物种汇总
 
 # 成对结构变异（sv 模块，与 id_map 同一套 pairs，仅同倍性比较）
 results/sv/
-├── input/{genome}.chrom.fa           # 染色体级、自然排序后的 FASTA
 ├── {source}_vs_{target}/{syri.out,syri.summary,syri.vcf,alignment.paf.gz}
 └── logs/
+# 染色体级 FASTA（ref/query.chrom.fa）在 run_sv_pair 内部临时生成，job 结束即删除：
+# 243 个基因组合计约 500 GB，落盘会撑爆磁盘。
 ```
 
 模块开关（`config.yaml`）：
@@ -168,8 +169,7 @@ GFF3 在实际数据中的已知形态（`prepare_gff.py` 按此处理）：
 | `build_chain_index` | `id_map/build_chain_index.py` | 全部 validation → chain_index.tsv |
 | `prepare_synteny_input` | `synteny/prepare_synteny_input.py` | pro_longest+gff → pep/bed |
 | `run_synteny` | `synteny/calc_synteny_data.py` | pep/bed → synteny.json + 图 |
-| `prepare_sv_genome` | `seqkit grep/sort` | genome → 染色体级自然排序 FASTA（替代旧 pre_fasta.R） |
-| `run_sv_pair` | `sv/run_sv.sh` | 两染色体级 FASTA → syri.out/summary/vcf（+ alignment.paf.gz） |
+| `run_sv_pair` | `sv/run_sv.sh` | 两个原始 genome → 染色体级 FASTA（单遍 awk）→ syri.out/summary/vcf（+ alignment.paf.gz） |
 
 独立工具（不被 rule 调用）：
 

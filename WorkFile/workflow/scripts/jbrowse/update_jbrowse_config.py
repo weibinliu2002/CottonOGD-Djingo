@@ -54,6 +54,10 @@ def register_gff_track(config, species, track_id, name, filename):
 def update(config, species, defaults):
     for assembly in config.get("assemblies", []):
         assembly["name"] = assembly.get("name") or species
+        # 只改本物种自己的 assembly；SV 轨道会往 config 里追加对照基因组的
+        # assembly（synteny 视图需要），那些 URI 不能被覆盖成自己基因组。
+        if assembly["name"] != species:
+            continue
         adapter = assembly.get("sequence", {}).get("adapter", {})
         if adapter.get("type") == "BgzipFastaAdapter":
             set_uri(adapter.get("fastaLocation"), f"/jbrowse/large/{species}/{species}.genome.fa.gz")
@@ -90,7 +94,8 @@ def update(config, species, defaults):
                         "type": "LinearBasicDisplay",
                         "configuration": f"{tid}-LinearBasicDisplay",
                     }],
-                } for tid in track_ids if tid in by_id],
+                } for tid in track_ids
+                  if tid in by_id and by_id[tid].get("type") == "FeatureTrack"],
             }],
         }
     return config

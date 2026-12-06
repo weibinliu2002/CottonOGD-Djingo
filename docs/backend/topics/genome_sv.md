@@ -17,10 +17,13 @@
 （`WorkFile/workflow/rules/sv.smk`；历史独立脚本见 `Script/script/SV/SV.sh`）：
 
 ```
-seqkit（替代 pre_fasta.R：过滤 scaffold/contig、自然排序染色体）
+awk（替代 pre_fasta.R：单遍过滤 scaffold/contig 与细胞器，header 只留 ID）
   → mm2plus -cx asm5 --eqx -cs=long（参考基因组 × 查询基因组，输出 PAF）
-  → syri -F P（PAF 输入，产出 syri.out / syri.summary / syri.vcf）
+  → syri -F P --cigar（PAF 输入，产出 syri.out / syri.summary / syri.vcf）
 ```
+
+染色体级 FASTA 在 `run_sv_pair` 内部临时生成并随 job 删除（243 个基因组合计
+约 500 GB，落盘会撑爆磁盘）。
 
 配对沿用 `metadata/cotton_core_liftover_pairs.tsv`（与 id_map 一致），但只在
 同一倍性内比较（allotetraploid×allotetraploid、diploid×diploid）；四倍体与

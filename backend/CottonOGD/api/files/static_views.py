@@ -27,6 +27,7 @@ JBROWSE_ROOT = os.path.join(str(settings.BASE_DIR), 'static', 'jbrowse', 'data')
 _LARGE_FILE_EXTENSIONS = (
     '.bam', '.cram', '.vcf.gz', '.gff.gz', '.bigwig', '.beddb',
     '.tbi', '.fai', '.gzi', '.fa.gz', '.fa',
+    '.paf', '.paf.gz',
 )
 
 # JBrowse 的 bgzf-filehandle / 索引适配器依赖这些 MIME；不要加 Content-Encoding，
@@ -38,6 +39,8 @@ _CONTENT_TYPES = (
     ('.fa', 'text/x-fasta'),
     ('.fai', 'text/plain'),
     ('.gff', 'application/gff3'),
+    ('.paf', 'text/plain'),
+    ('.paf.gz', 'text/plain'),
 )
 
 _SYNTENY_SERVE_EXTENSIONS = (

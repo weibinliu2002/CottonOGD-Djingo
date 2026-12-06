@@ -22,7 +22,12 @@ if sv["enabled"]:
         with open(path) as fh:
             return (yaml.safe_load(fh) or {}).get("ploidy", "unknown")
 
+    _pairs_cache = None
+
     def _pairs():
+        global _pairs_cache
+        if _pairs_cache is not None:
+            return _pairs_cache
         with open(os.path.join(BASE, sv["pairs_tsv"])) as fh:
             rows = [p for p in csv.DictReader(fh, delimiter="\t")
                     if p["source_id"] != p["target_id"]]
@@ -30,32 +35,20 @@ if sv["enabled"]:
             want = sv["test_pairs"] if sv["pairs"] == "test" else sv["pairs"]
             want = {tuple(x) for x in want}
             rows = [p for p in rows if (p["source_id"], p["target_id"]) in want]
-        return [p for p in rows
-                if _ploidy(p["source_id"]) == _ploidy(p["target_id"])
-                and _ploidy(p["source_id"]) in {"diploid", "allotetraploid"}]
-
-    rule prepare_sv_genome:
-        """seqkit 过滤 scaffold/contig 并自然排序（等价旧 pre_fasta.R）。"""
-        input:
-            lambda w: os.path.join(sv["genome_dir"], f"{w.genome}.fa")
-        output:
-            os.path.join(INPUT, "{genome}.chrom.fa")
-        params:
-            seqkit=sv["seqkit_bin"],
-            exclude=sv["exclude_pattern"],
-        shell:
-            """
-            mkdir -p $(dirname {output})
-            {params.seqkit} grep -v -n -r -i -p '{params.exclude}' {input} | \
-                {params.seqkit} sort -n -N - | \
-                sed -E 's/^>([^[:space:]]+).*/>\\1/' > {output}
-            """
+        _pairs_cache = [p for p in rows
+                        if _ploidy(p["source_id"]) == _ploidy(p["target_id"])
+                        and _ploidy(p["source_id"]) in {"diploid", "allotetraploid"}]
+        return _pairs_cache
 
     rule run_sv_pair:
-        """mm2plus 生成 PAF，SyRI 识别结构变异。"""
+        """染色体级 FASTA（单遍 awk 过滤+清 header）→ mm2plus → SyRI。
+
+        染色体 FASTA 在本 job 内生成并随 job 结束删除：243 个基因组合计约 500 GB，
+        落盘会撑爆磁盘。
+        """
         input:
-            ref=os.path.join(INPUT, "{source}.chrom.fa"),
-            qry=os.path.join(INPUT, "{target}.chrom.fa"),
+            ref=lambda w: os.path.join(sv["genome_dir"], f"{w.source}.fa"),
+            qry=lambda w: os.path.join(sv["genome_dir"], f"{w.target}.fa"),
         output:
             out=os.path.join(ROOT, "{source}_vs_{target}", "syri.out"),
             summary=os.path.join(ROOT, "{source}_vs_{target}", "syri.summary"),
@@ -67,6 +60,7 @@ if sv["enabled"]:
             syri=sv["syri_bin"],
             nc=sv["syri_nc"],
             opts=sv["mm2plus_opts"],
+            exclude=sv["exclude_pattern"],
             keep="--keep-paf" if sv["keep_paf"] else "",
         log:
             os.path.join(ROOT, "logs", "{source}_vs_{target}.log"),
@@ -78,7 +72,69 @@ if sv["enabled"]:
             mkdir -p $(dirname {log}) $(dirname {output.out})
             bash {params.script} {input.ref} {input.qry} {params.outdir} \
                 {params.mm2plus} {params.syri} {threads} {params.nc} \
-                '{params.opts}' {params.keep} > {log} 2>&1
+                '{params.opts}' '{params.exclude}' {params.keep} > {log} 2>&1
+            """
+
+    rule sv_jbrowse_paf:
+        """把 SV 的 PAF 交换 query/target 列后放进 JBrowse 数据目录。"""
+        input:
+            syri=os.path.join(ROOT, "{source}_vs_{target}", "syri.out"),
+        output:
+            paf=os.path.join(config["paths"]["jbrowse_data"], "{source}",
+                             "{source}_vs_{target}.paf.gz"),
+        params:
+            src_paf=os.path.join(ROOT, "{source}_vs_{target}", "alignment.paf.gz"),
+            source="{source}",
+            target="{target}",
+            jbrowse=config["paths"]["jbrowse_data"],
+            python=config["tools"]["python"],
+            script=os.path.join(BASE, "workflow", "scripts", "sv", "add_sv_jbrowse.py"),
+        shell:
+            """
+            {params.python} {params.script} --mode paf --paf {params.src_paf} \
+                --source {params.source} --target {params.target} \
+                --jbrowse-dir {params.jbrowse} --out {output.paf}
+            """
+
+    _genome_pairs_cache = None
+
+    def _genome_pairs():
+        """每个基因组参与的 pair（作为 source 和作为 target 的都算）。"""
+        global _genome_pairs_cache
+        if _genome_pairs_cache is not None:
+            return _genome_pairs_cache
+        d = {}
+        for p in _pairs():
+            d.setdefault(p["source_id"], []).append((p["source_id"], p["target_id"]))
+            d.setdefault(p["target_id"], []).append((p["source_id"], p["target_id"]))
+        _genome_pairs_cache = d
+        return d
+
+    rule sv_jbrowse_config:
+        """把 SV 轨道注册进该基因组自己的 config.json。
+
+        每个基因组一个 job：同一基因组的多个 pair 并发改同一个 config.json
+        会互相覆盖，所以改成按基因组写。
+        """
+        input:
+            pafs=lambda w: [
+                os.path.join(config["paths"]["jbrowse_data"], s, f"{s}_vs_{t}.paf.gz")
+                for s, t in _genome_pairs()[w.genome]
+            ],
+        output:
+            done=os.path.join(ROOT, "jbrowse", "{genome}.done"),
+        params:
+            genome="{genome}",
+            jbrowse=config["paths"]["jbrowse_data"],
+            pairs=lambda w: [f"{s},{t}" for s, t in _genome_pairs()[w.genome]],
+            python=config["tools"]["python"],
+            script=os.path.join(BASE, "workflow", "scripts", "sv", "add_sv_jbrowse.py"),
+        shell:
+            """
+            {params.python} {params.script} --mode config --genome {params.genome} \
+                --jbrowse-dir {params.jbrowse} --pairs {params.pairs}
+            mkdir -p $(dirname {output.done})
+            touch {output.done}
             """
 
     _sv_targets = [
@@ -86,7 +142,13 @@ if sv["enabled"]:
         for p in _pairs()
     ]
 
+    _sv_jbrowse_targets = [
+        os.path.join(ROOT, "jbrowse", f"{g}.done")
+        for g in sorted(_genome_pairs())
+    ]
+
     rule all_sv:
         input:
-            _sv_targets
+            _sv_targets,
+            _sv_jbrowse_targets
         default_target: True
