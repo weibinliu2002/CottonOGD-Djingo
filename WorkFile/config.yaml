@@ -162,9 +162,9 @@ sv:
   pairs: all                      # test | all | 显式 (source, target) 列表
   test_pairs:
   - [G.hirsutumAD1_TM-1_HAU_v1.1, G.hirsutumAD1_TM-1_HAU_v1]
-  # 剔除 scaffold/contig（ID 或描述里出现 sca|tig，如 "unplaced genomic scaffold"、"Contig00027"）
-  # 与细胞器（叶绿体、线粒体），只留染色体；匹配整行 header
-  exclude_pattern: 'sca|tig|chloroplast|mitochondrion|plastid'
+  # 染色体用白名单识别（workflow/scripts/sv/chromosome_map.py）：先认出
+  # "这是第几号染色体"，认不出的一律当非染色体丢弃；恰好 13/26 条才跑。
+  # INSDC accession 基因组的染色体号在 header 描述里，白名单输入必须带描述。
   mm2plus_bin: /home/web/bin/mm2plus
   syri_bin: /data/wbliu/soft/syri-1.8.2/syri_env/bin/syri
   mm2plus_opts: "-cx asm5 --eqx -cs=long"

@@ -41,10 +41,12 @@ if sv["enabled"]:
         return _pairs_cache
 
     rule run_sv_pair:
-        """染色体级 FASTA（单遍 awk 过滤+清 header）→ mm2plus → SyRI。
+        """白名单提染色体（awk 扫 header → chromosome_map.py）→ mm2plus → SyRI。
 
-        染色体 FASTA 在本 job 内生成并随 job 结束删除：243 个基因组合计约 500 GB，
-        落盘会撑爆磁盘。
+        只提染色体（二倍体恰好 13 条、四倍体恰好 26 条），seqid 保留原名；
+        两边染色体数目必然相等，SyRI 按相似度自动配对。认不全染色体的
+        pair 退出码 3 跳过。染色体 FASTA 在本 job 内生成并随 job 结束删除
+        （trap）：243 个基因组合计约 500 GB，落盘会撑爆磁盘。
         """
         input:
             ref=lambda w: os.path.join(sv["genome_dir"], f"{w.source}.fa"),
@@ -60,7 +62,10 @@ if sv["enabled"]:
             syri=sv["syri_bin"],
             nc=sv["syri_nc"],
             opts=sv["mm2plus_opts"],
-            exclude=sv["exclude_pattern"],
+            ref_ploidy=lambda w: _ploidy(w.source),
+            qry_ploidy=lambda w: _ploidy(w.target),
+            python=config["tools"]["python"],
+            cmap=os.path.join(BASE, "workflow", "scripts", "sv", "chromosome_map.py"),
             keep="--keep-paf" if sv["keep_paf"] else "",
         log:
             os.path.join(ROOT, "logs", "{source}_vs_{target}.log"),
@@ -72,7 +77,8 @@ if sv["enabled"]:
             mkdir -p $(dirname {log}) $(dirname {output.out})
             bash {params.script} {input.ref} {input.qry} {params.outdir} \
                 {params.mm2plus} {params.syri} {threads} {params.nc} \
-                '{params.opts}' '{params.exclude}' {params.keep} > {log} 2>&1
+                '{params.opts}' {params.ref_ploidy} {params.qry_ploidy} \
+                {params.python} {params.cmap} {params.keep} > {log} 2>&1
             """
 
     rule sv_jbrowse_paf:
