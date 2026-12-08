@@ -105,20 +105,25 @@ export default defineConfig(({ mode }) => {
             if ([301, 302, 303, 307, 308].includes(code)) {
               if (proxyRes.headers.location) {
                 const originalLocation = proxyRes.headers.location;
-                
-                // 情况1：后端返回了绝对路径 (如 http://<blast-host>:4567/9fc89b49...)
-                if (originalLocation.startsWith(BLAST_TARGET + '/')) {
-                  // 强行替换回前端的代理地址
-                  proxyRes.headers.location = originalLocation.replace(
-                    BLAST_TARGET + '/' ,
-                    'http://localhost:5713/blast/'  // 注意改成你本地 Vue 的真实端口
-                  );
-                } 
-                // 情况2：后端返回了相对根路径 (如 /9fc89b49...)
-                else if (originalLocation.startsWith('/')) {
-                  // 加上 /blast 前缀
-                  proxyRes.headers.location = '/blast' + originalLocation;
+
+                // 后端(Sinatra)返回的 Location 可能是绝对地址
+                // (http://<blast-host>:4567/<jid>)，也可能是根相对路径 (/<jid>)。
+                // 统一取出 pathname，改写成根相对路径 /blast/<...>：
+                //  - 浏览器 fetch 跟随重定向后会停在当前源(任意域名/IP:端口)下
+                //  - 避免写死 localhost:5713 导致用局域网 IP 访问 dev server 时跳转失败
+                let pathname = originalLocation;
+                if (/^https?:\/\//i.test(originalLocation)) {
+                  try {
+                    const u = new URL(originalLocation);
+                    pathname = u.pathname + u.search;
+                  } catch {
+                    pathname = originalLocation;
+                  }
                 }
+                // 已经是 /blast 前缀就不重复加
+                proxyRes.headers.location = pathname.startsWith('/blast')
+                  ? pathname
+                  : '/blast' + pathname;
               }
             }
           });

@@ -18,6 +18,7 @@
 | JBrowse BAM/CRAM 卡顿 | `/jbrowse/large/` 仍反代 Django |
 | 上传 413 | `client_max_body_size` 太小 |
 | AI / BLAST 504 | `proxy_read_timeout` 太短 |
+| BLAST 点“运行”后跳到**站点首页**（而不是结果页） | `/blast/` 缺 `proxy_redirect` 补 `/blast` 前缀，上游 Location 是 `https://<host>/<jid>` |
 | 旧接口返回 HTML | 旧路径已删除，命中 SPA fallback；这是预期行为 |
 
 ## 2. 占位符
@@ -58,6 +59,32 @@ python scripts/build_synteny_public.py
 `.gff*`、`.json`）的软链，并额外提供 `work/synteny.json`。**不要**直接 alias
 `backend/data/synteny/`，否则 `*.last`（~120 MB）、`*.pdf` 等中间文件会被公开。
 workflow 产出新 pair 后需要重跑该脚本。
+
+## 2.2 SequenceServer 子路径 `/blast/`
+
+SequenceServer（3.1.3，跑在 `127.0.0.1:4567`）以子路径 `/blast/` 挂在站点下，
+前端 `frontend/src/views/sequence/sequence-server.vue` 用 iframe 加载 `/blast/`。
+
+上游 Sinatra 的 `redirect to("/#{job.id}")` 会按请求 `Host` 拼出**绝对** Location：
+
+```
+Location: https://<站点域名>/<job_id>     # 注意：没有 /blast 前缀
+```
+
+若 nginx 不改写，浏览器会跳到站点根路径 `/<job_id>` → 命中 SPA fallback →
+iframe 里显示的是**前端首页**，而不是 BLAST 结果页（症状：点“运行”后一直转，
+或直接跳到主页）。因此 `/blast/` location 必须带：
+
+```nginx
+proxy_redirect ~^(?:https?://[^/]+)?(/.*)$ /blast$1;
+```
+
+完整片段见 `scripts/nginx_sequenceserver.snippet`（替换站点配置里原有的
+`location ^~ /blast/` 块，**不要**再保留按上游 host 写的 `proxy_redirect`，
+否则会二次加前缀）。dev 端（vite dev server）的对应逻辑在
+`frontend/vite.config.js` 的 `/blast` 代理里，同样把上游 Location 改写成
+根相对路径 `/blast/...`，不要写死 `localhost:5713`——用局域网 IP 访问 dev
+server 时会跳到浏览器所在机器的 localhost，导致提交后卡住不跳转。
 
 ## 3. 合并步骤（人工）
 
@@ -142,6 +169,19 @@ curl -s https://<host>/CottonOGD_api/api/v1/meta/species/ | head -c 200
 ```
 
 上传大小与超时按业务压测确认；`client_max_body_size` 与后端上传限制需一致。
+
+### 5.5 SequenceServer 跳转前缀
+
+```bash
+# 取 CSRF 与会话 cookie，提交一个任务，检查 Location 是否带 /blast 前缀
+curl -sk -c /tmp/ss.jar https://<host>/blast/ -o /tmp/ss.html
+CSRF=$(grep -o 'name="_csrf" content="[^"]*"' /tmp/ss.html | sed 's/.*content="//;s/"//')
+curl -sk -i -b /tmp/ss.jar -X POST https://<host>/blast/ \
+  --data-urlencode "_csrf=$CSRF" --data-urlencode "method=blastp" \
+  --data-urlencode "sequence=MSTESTPEPTIDEKLM" \
+  --data-urlencode "databases[]=<database_id>" | grep -i '^location'
+# 期望：location: https://<host>/blast/<job_id>
+```
 
 ## 6. 回滚
 

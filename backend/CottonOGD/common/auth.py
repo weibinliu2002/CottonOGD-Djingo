@@ -17,6 +17,7 @@ import uuid as uuid_lib
 from dataclasses import dataclass
 from typing import Literal
 
+from django.conf import settings
 from django.core.cache import cache
 
 logger = logging.getLogger(__name__)

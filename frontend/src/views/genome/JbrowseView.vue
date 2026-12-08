@@ -1,28 +1,80 @@
 ﻿<template>
   <div class="container-fluid">
     <div class="row">
-      <!-- 宸︿晶杈规爮 - 閫夋嫨鍩哄洜缁?-->
-      <div class="col-md-2">
+      <!-- 左侧边栏 - 选择基因组与轨道 -->
+      <div class="col-md-3">
         <div class="sidebar">
           <h3>{{ t('jbrowse_views') }} <el-icon class="info-icon"><QuestionFilled /></el-icon></h3>
+
           <div class="mt-4">
-            <h4 class="sidebar-title"><el-icon class="play-icon"><VideoPlay /></el-icon> {{ t('genome') }}</h4>
-            <el-cascader
-              v-model="selectedGenome"
-              :options="genomeOptions"
-              :props="cascaderProps"
+            <h4 class="sidebar-title">
+              <el-icon class="play-icon"><VideoPlay /></el-icon>
+              {{ t('jbrowse_select_genomes') }}
+            </h4>
+            <el-select
+              v-model="selectedGenomes"
+              multiple
+              filterable
+              collapse-tags
+              collapse-tags-tooltip
               :placeholder="t('select_genome')"
               class="w-100 mt-2"
-              @change="handleGenomeChange"
               :loading="genomeLoading"
+            >
+              <el-option
+                v-for="name in allGenomes"
+                :key="name"
+                :label="name"
+                :value="name"
+              />
+            </el-select>
+            <div class="text-muted mt-1">
+              {{ t('jbrowse_multi_genome_hint') }}
+            </div>
+          </div>
+
+          <div class="mt-3">
+            <h4 class="sidebar-title">{{ t('jbrowse_tracks') }}</h4>
+            <el-checkbox-group v-model="selectedTracks" class="track-group">
+              <el-checkbox v-for="opt in trackOptions" :key="opt.value" :label="opt.value">
+                {{ opt.label }}
+              </el-checkbox>
+            </el-checkbox-group>
+          </div>
+
+          <div class="mt-3">
+            <h4 class="sidebar-title">{{ t('jbrowse_compare') }}</h4>
+            <el-radio-group v-model="compareType" :disabled="selectedGenomes.length !== 2">
+              <el-radio label="none">{{ t('jbrowse_compare_none') }}</el-radio>
+              <el-radio label="mcscan" :disabled="!hasComparison('mcscan')">MCScan</el-radio>
+              <el-radio label="paf" :disabled="!hasComparison('paf')">PAF</el-radio>
+            </el-radio-group>
+            <div v-if="selectedGenomes.length !== 2" class="text-muted mt-1">
+              {{ t('jbrowse_compare_two_only') }}
+            </div>
+          </div>
+
+          <div class="mt-3">
+            <el-checkbox v-model="loadBam" :disabled="!bamAvailable">
+              {{ t('jbrowse_load_bam') }}
+            </el-checkbox>
+          </div>
+
+          <div class="mt-3">
+            <h4 class="sidebar-title">{{ t('jbrowse_locus') }}</h4>
+            <el-input
+              v-model="locus"
+              :placeholder="t('jbrowse_locus_placeholder')"
+              clearable
             />
           </div>
 
-          <div class="text-muted">{{ t('please_select_a_genomic') }}</div>
-
           <div class="mt-4">
             <div class="d-grid gap-2">
-              <button @click="refreshIframe" class="btn btn-secondary">
+              <button class="btn btn-primary" @click="loadView">
+                {{ t('jbrowse_load_view') }}
+              </button>
+              <button class="btn btn-secondary" @click="refreshIframe">
                 {{ t('refresh_view') }}
               </button>
             </div>
@@ -30,13 +82,12 @@
         </div>
       </div>
 
-      <!-- 涓诲唴瀹瑰尯鍩?- 灞曠ずJBrowse -->
-      <div class="col-md-10">
+      <!-- 主内容区 - 展示 JBrowse -->
+      <div class="col-md-9">
         <div class="main-content">
           <h2>{{ t('jbrowse_visualization') }}</h2>
-          <div v-if="selectedGenomeInfo" class="genome-info">
-            <p><strong>{{ t('genome') }}:</strong> {{ selectedGenomeInfo.name }}</p>
-            <!--<p><strong>{{ t('version') }}:</strong> {{ selectedGenomeInfo. }}</p>-->
+          <div v-if="selectedGenomes.length" class="genome-info">
+            <p><strong>{{ t('genome') }}:</strong> {{ selectedGenomes.join(' + ') }}</p>
           </div>
           <div class="embed-container">
             <iframe :key="iframeKey" :src="currentIframeUrl" class="jbrowse-iframe" frameborder="0"></iframe>
@@ -44,65 +95,134 @@
         </div>
       </div>
     </div>
-    
-    <!-- 鍥炲埌椤堕儴 -->
+
+    <!-- 回到顶部 -->
     <el-backtop :right="40" :bottom="40" />
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { QuestionFilled, VideoPlay } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { createDefaultLocus, useGenomeSelector } from '@/composables/features/useGenomeBrowser'
+import { apiGet } from '@/utils/api'
+import { useGenomeSelector } from '@/composables/features/useGenomeBrowser'
 
 const { t } = useI18n()
 const {
-  selectedGenome,
   genomeOptions,
   genomeLoading,
-  cascaderProps,
   ensureGenomesLoaded,
   pickDefaultGenome,
-  setSelectedGenome,
-  extractGenomeName
+  setSelectedGenome
 } = useGenomeSelector()
 
-const currentIframeUrl = ref(
-  '/assets/jbrowse/index.html?assembly=GhirsutumAD1_TM-1_HAU_v1.1&loc=Ghir_A01:1-1000000'
-)
+const trackOptions = [
+  { value: 'GFF', label: 'GFF' },
+  { value: 'GO_BP', label: 'GO: Biological Process' },
+  { value: 'GO_CC', label: 'GO: Cellular Component' },
+  { value: 'GO_MF', label: 'GO: Molecular Function' },
+  { value: 'KEGG', label: 'KEGG' },
+  { value: 'INTERPRO', label: 'InterProScan' }
+]
+
+const selectedGenomes = ref([])
+const selectedTracks = ref(['GFF', 'GO_BP', 'GO_CC', 'GO_MF', 'KEGG'])
+const compareType = ref('none')
+const loadBam = ref(false)
+const locus = ref('')
+const currentIframeUrl = ref('')
 const iframeKey = ref(0)
-const selectedGenomeInfo = ref(null)
+const comparisonPairs = ref([])
+const bamGenomes = ref([])
+
+// 扁平化基因组列表（store 的 cascader 结构）
+const allGenomes = computed(() =>
+  genomeOptions.value.flatMap((group) => (group.children || []).map((item) => item.value))
+)
+
+const selectedPair = computed(() => {
+  if (selectedGenomes.value.length !== 2) return null
+  const [a, b] = selectedGenomes.value
+  return { a, b }
+})
+
+const hasComparison = (type) => {
+  const pair = selectedPair.value
+  if (!pair) return false
+  return comparisonPairs.value.some(
+    (c) => c.type === type &&
+      ((c.source === pair.a && c.target === pair.b) ||
+       (c.source === pair.b && c.target === pair.a))
+  )
+}
+
+const bamAvailable = computed(() =>
+  selectedGenomes.value.some((g) => bamGenomes.value.includes(g))
+)
+
+// 选择变化时，自动修正不合法的比较方式
+watch(selectedGenomes, () => {
+  if (selectedGenomes.value.length !== 2) compareType.value = 'none'
+  else if (compareType.value !== 'none' && !hasComparison(compareType.value)) {
+    compareType.value = 'none'
+  }
+})
+
+const buildConfigUrl = () => {
+  const params = new URLSearchParams()
+  params.set('genomes', selectedGenomes.value.join(','))
+  if (selectedTracks.value.length) {
+    params.set('tracks', selectedTracks.value.join(','))
+  }
+  if (selectedGenomes.value.length === 2 && compareType.value !== 'none') {
+    params.set('compare', compareType.value)
+  }
+  if (loadBam.value && bamAvailable.value) {
+    params.set('bam', 'all')
+  }
+  if (locus.value.trim()) {
+    params.set('loc', locus.value.trim())
+  }
+  return `/CottonOGD_api/api/v1/jbrowse/config/?${params.toString()}`
+}
+
+const loadView = () => {
+  if (!selectedGenomes.value.length) return
+  const configUrl = buildConfigUrl()
+  currentIframeUrl.value =
+    `/assets/jbrowse/index.html?config=${encodeURIComponent(configUrl)}`
+  refreshIframe()
+}
 
 const refreshIframe = () => {
   iframeKey.value++
 }
 
-const buildJbrowseUrl = async (genomeName) => {
-  const defaultLocus = await createDefaultLocus(genomeName, '1-1000000', 'Ghir_A01')
-  return `/assets/jbrowse/index.html?config=data/${genomeName}/config.json&assembly=${genomeName}&tracks=GFF,biological_process_annotation,cellular_component_annotation,molecular_function_annotation,kegg_annotation&loc=${defaultLocus}`
-}
-
-const handleGenomeChange = async (value) => {
-  const genomeName = extractGenomeName(value)
-  if (!genomeName) return
-
-  selectedGenomeInfo.value = {
-    name: genomeName,
-    assembly: genomeName
+const loadRegistry = async () => {
+  try {
+    const data = await apiGet('/CottonOGD_api/api/v1/jbrowse/registry/')
+    comparisonPairs.value = data?.comparisons || []
+    bamGenomes.value = (data?.genomes || [])
+      .filter((g) => (g.bam || []).length)
+      .map((g) => g.name)
+  } catch (e) {
+    // 注册表不可用时静默回退：不提供比较/BAM 选项
+    comparisonPairs.value = []
+    bamGenomes.value = []
   }
-
-  currentIframeUrl.value = await buildJbrowseUrl(genomeName)
-  refreshIframe()
 }
 
 onMounted(async () => {
   await ensureGenomesLoaded()
+  await loadRegistry()
+
   const defaultGenome = pickDefaultGenome()
   if (!defaultGenome) return
 
   setSelectedGenome(defaultGenome)
-  await handleGenomeChange([defaultGenome])
+  selectedGenomes.value = [defaultGenome]
+  loadView()
 })
 </script>
 
@@ -113,7 +233,6 @@ onMounted(async () => {
   min-height: 100vh;
 }
 
-/* 宸︿晶杈规爮鏍峰紡 */
 .sidebar {
   background-color: white;
   padding: 20px;
@@ -148,7 +267,13 @@ onMounted(async () => {
   color: #e6a23c;
 }
 
-/* 鍩哄洜缁勪俊鎭牱寮?*/
+.track-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
 .genome-info {
   background-color: #f9f9f9;
   padding: 15px;
@@ -156,7 +281,6 @@ onMounted(async () => {
   font-size: 0.9rem;
 }
 
-/* 涓诲唴瀹瑰尯鍩熸牱寮?*/
 .main-content {
   background-color: white;
   padding: 20px;
@@ -170,7 +294,6 @@ onMounted(async () => {
   color: #333;
 }
 
-/* 宓屽叆瀹瑰櫒鏍峰紡 */
 .embed-container {
   border: 1px solid #e0e0e0;
   border-radius: 6px;
@@ -185,7 +308,16 @@ onMounted(async () => {
   border: none;
 }
 
-/* 鍝嶅簲寮忚璁?*/
+.btn-primary {
+  background-color: #3a6ea5;
+  border-color: #3a6ea5;
+}
+
+.btn-primary:hover {
+  background-color: #2c5282;
+  border-color: #2c5282;
+}
+
 @media (max-width: 768px) {
   .container-fluid {
     padding: 10px;
@@ -198,4 +330,3 @@ onMounted(async () => {
   }
 }
 </style>
-

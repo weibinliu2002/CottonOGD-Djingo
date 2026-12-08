@@ -31,6 +31,7 @@ if sv["enabled"]:
         with open(os.path.join(BASE, sv["pairs_tsv"])) as fh:
             rows = [p for p in csv.DictReader(fh, delimiter="\t")
                     if p["source_id"] != p["target_id"]]
+        rows = filter_pairs(rows)
         if sv["pairs"] != "all":
             want = sv["test_pairs"] if sv["pairs"] == "test" else sv["pairs"]
             want = {tuple(x) for x in want}

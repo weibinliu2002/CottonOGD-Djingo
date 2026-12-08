@@ -134,6 +134,25 @@ def _load_samples():
 SAMPLES = _load_samples()
 SAMPLE_MAP = {s["id"]: s for s in SAMPLES}
 
+# --config species_filter=... / species=... 是否生效（--config genome= 的单基因组模式除外）。
+SPECIES_FILTER_ACTIVE = bool(
+    config.get("species_filter") or config.get("species")
+) and not config.get("genome")
+
+
+def filter_pairs(pairs):
+    """限定物种时收敛跨基因组配对：只保留两端都在选中集合内的配对。
+
+    species_filter 只裁剪 SAMPLES，而 synteny/sv/id_map 的配对来自静态
+    pairs TSV。若不收敛，默认目标仍会为被过滤掉的物种请求 per-genome 产物
+    （prepare_gff 等），spath()/get_sample() 就会抛
+    KeyError('unknown species wildcard')。
+    """
+    if not SPECIES_FILTER_ACTIVE:
+        return pairs
+    return [p for p in pairs
+            if p["source_id"] in SAMPLE_MAP and p["target_id"] in SAMPLE_MAP]
+
 
 def get_sample(wildcards):
     """按 species  wildcard 取样本，未知物种抛 KeyError。"""

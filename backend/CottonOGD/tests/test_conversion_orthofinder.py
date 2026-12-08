@@ -192,11 +192,19 @@ class ConversionGeneIdTests(TestCase):
             }, format='json'), code=40001)
 
     def test_gene_ids_success(self):
+        # 三源证据全部不可用 → 走纯坐标映射回退路径（chain + map_query）
+        unavailable = {
+            'liftover': {'available': False, 'reason': 'no chain'},
+            'jcvi': {'available': False, 'reason': 'no jcvi'},
+            'orthofinder': {'available': False, 'reason': 'no of'},
+        }
         with patch.object(service, 'discover_chains',
                           return_value=self.chain), \
                 patch.object(service, 'crossmap_lib_available',
                              return_value=True), \
                 patch.object(service, 'load_chain'), \
+                patch.object(evidence, '_sources',
+                             return_value=unavailable), \
                 patch.object(service, 'gene_coords',
                              side_effect=lambda g, gid: (
                                  ('A01', 1, 100, '+') if gid == 'G1' else None)), \
@@ -243,7 +251,7 @@ class ConversionEvidenceTests(TestCase):
             'liftover': [{'gene_id': 'X1'}],
             'jcvi': [{'gene_id': 'rawX1', 'block_id': 'blk1'}],
             'orthofinder': [{'gene_id': 'X1.1', 'og_code': 'OG1'}],
-        }, {'X1': 'X1', 'rawX1': 'X1', 'X1.1': 'X1'}, 3)
+        }, {'X1': 'X1', 'rawX1': 'X1', 'X1.1': 'X1'}, evidence.METHODS)
         self.assertEqual(result['confidence'], 'high')
         cand = result['candidates'][0]
         self.assertEqual(cand['supporting_methods'],

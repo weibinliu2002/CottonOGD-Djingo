@@ -1,11 +1,13 @@
 # CottonOGD 基因组结构变异（Genome SV）数据存储设计说明
 
-> 状态：**已落地（2026-12-01 依代码核对；2026-12-05 成对 SV 计算并入 WorkFile 流程）** · 设计稿日期：2026-11-13
+> 状态：**已落地（2026-12-01 依代码核对；2026-12-05 成对 SV 计算并入 WorkFile 流程；2026-12-08 SyRI 四表合一为 `syri` 单表）** · 设计稿日期：2026-11-13
 > 落地现状：成对 SV 由 `WorkFile/workflow/rules/sv.smk` 计算；
-> 模型见 `backend/CottonOGD/models.py`（`syri_sr` / `syri_seq` / `variation_set` /
+> 模型见 `backend/CottonOGD/models.py`（`syri` / `variation_set` /
 > `variant` / `variant_genotype` / `variant_population` / `variation_file` / `gwas_*`），
-> 迁移为 `0058_populationsinfo_variationset_genomepair_snpstat_and_more.py` 与
-> `0059_gwastrait_gwasaccession_gwasassociation_and_more.py`；接口契约见
+> 迁移为 `0058_populationsinfo_variationset_genomepair_snpstat_and_more.py`、
+> `0059_gwastrait_gwasaccession_gwasassociation_and_more.py` 与
+> `0080_syri_delete_genome_synteny_delete_genomepair_and_more.py`（旧 `genome_pair` /
+> `genome_synteny` / `syri_sr` / `syri_seq` 四表合并进 `syri` 单表后删除）；接口契约见
 > `docs/backend/api/endpoints.md`（variants / gwas 段）。
 > 依据：SoybeanGDB 源码（`/data/web/CottonOGD/SoybeanGDB`）、**maizevarmap 源码**（`/data/web/CottonOGD/maize_db-main/backend/maizevarmap`）、本项目测试数据（`backend/data/genome_SV/test/`）、现有后端（Django 5.2 + MySQL `cottonogd-ortho`）
 
@@ -164,38 +166,48 @@ SYN1           1      1      1     ← 共线性块几乎全存在（矩阵中�
 
 | 域 | 数据 | 规模（全库估算） | 存储 |
 |---|---|---|---|
-| A. 成对 SV | SyRI 结构重排 + 序列级注释 | 每对 ~2 万条 × 259 对 ≈ **500 万行** | MySQL（复用 `genome_synteny`） |
+| A. 成对 SV | SyRI 结构重排 + 序列级注释 | 每对 ~2 万条 × 259 对 ≈ **500 万行** | MySQL（`syri` 单表） |
 | B. 群体 multi-sample SV VCF | 变异位点 × 样本基因型 | 位点 ~50 万 × 样本 260+，非参考率 ~20% ≈ **数千万行** | MySQL 稀疏三表 |
 | C. 短变异（SNP/Indel） | 十亿级明细 | ~340 万条/对 × 259 对 ≈ **8~9 亿行** | **不进库**：`.vcf.gz`+tabix 文件 + 统计汇总表 |
 
 > 量级推算依据：test 单染色体（A01，117.8 Mb）× 全基因组约 19 个 A01 当量（TM-1 ≈ 2.2 Gb）× 259 个查询基因组。
 
-### 4.1 A 域：成对结构变异（增强现有表）
+### 4.1 A 域：成对结构变异（`syri` 单表，2026-12-08 合并落地）
 
-**新增维表 `genome_pair`**（比对批次管理，幂等重跑的锚点）：
+> **设计变更**：原方案（`genome_pair` 批次维表 + 增强 `genome_synteny`，后实际落地为
+> `syri_sr` + `syri_seq` 两张事件表）已收敛为 **一张 `syri` 表**。原因：SyRI 产物只需
+> 按 `(ref_genome_id, query_genome_id)` 查询，不需要批次元数据锚点；SR 与 SEQ 字段
+> 完全同形，按 `son_type` 集合区分即可，无需分表；`genome_synteny` 的 SR/SEQ 内容与
+> 事件表逐行重合（其余 99.3% 是短变异，按 §4.0 属文件层），属死表。合并经 Django 迁移
+> `0080` 完成（先 `RunPython` 拷数据，再删四旧表）。
+
+**`syri`**（models.py `Syri`，db_table `syri`）：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | id | BIGINT PK | |
 | ref_genome_id | INT | → `species.id`（沿用整数引用惯例，非硬 FK） |
-| query_genome_id | INT | → `species.id`；`UNIQUE(ref_genome_id, query_genome_id)` |
-| minimap2_params | VARCHAR(255) | `asm5 --eqx` 等 |
-| syri_version | VARCHAR(50) | |
-| status | VARCHAR(20) | running / imported / verified / retired |
-| summary_json | JSON | `syri.summary` 全文结构化（分类型计数/长度） |
-| created_at / updated_at | DATETIME | |
+| query_genome_id | INT | → `species.id`；查询维度即 `(ref_genome_id, query_genome_id)`，无独立批次表 |
+| ref_genome_chr | VARCHAR(100) | 参考基因组染色体（如 `Ghir_A01`） |
+| ref_start / ref_end | INT | 1-based（syri.out 原值） |
+| ref_seq / alt_seq | TEXT 可空 | `-` 落库为 NULL；实测 SR/SEQ 行均为 NULL，无膨胀风险 |
+| query_genome_chr | VARCHAR(100) | 查询基因组染色体（如 `Ghjin_A01`） |
+| query_start / query_end | INT | |
+| event_id / parent_event | VARCHAR(100) 可空 | SyRI 事件 ID（DUP100）/ 父事件 |
+| son_type | VARCHAR(100) | 类型代码：SR={SYN,INV,TRANS,INVTR,DUP,INVDP}，SEQ={HDR,TDM,CPG,CPL}；SNP/短 Indel 与对齐注释（SYNAL/NOTAL…）不入库 |
+| copygain | VARCHAR(100) 可空 | |
+| sv_length | INT | `ref_end - ref_start + 1`，导入时算 |
 
-**增强现有 `genome_synteny`**（models.py:341，字段保留、不推翻）：
+索引：`(ref_genome_id, query_genome_id, ref_genome_chr, son_type)`（页面主查询）、
+`(query_genome_chr)`、`(son_type)`。
 
-| 改动 | 内容 | 理由 |
-|---|---|---|
-| 加复合索引 | `(Ref_genome, Query_genome, Ref_genome_chr, son_type)` | 现有视图 `genome_api.genome_synteny` 的过滤组合，当前全表扫 |
-| 加索引 | `(Query_genome_chr)`、`(pair → genome_pair_id)` | 反向查询、按批次管理 |
-| 加列 `var_class` | TINYINT/VARCHAR：SR / SEQ / ALIGN | `son_type` 里混着对齐注释（SYNAL/NOTAL…），现在无法低成本只取真实变异 |
-| 加列 `sv_length` | INT，导入时算 `end-start+1` | 长度分布、按长度筛选用 |
-| `Ref_seq/Alt_seq` 收敛 | 序列注释行的长序列截断（如 >10 kb 只存前 1 kb + 全长标记），或后续移到独立序列表 | `sv.txt` 里 HDR 带几十 kb 序列，防表膨胀 |
-| 加列 `genome_pair_id` | INT → genome_pair.id | 新数据带批次；旧数据可 NULL 兼容 |
-| 语义澄清 | `Variation_type` 现存 SyRI **事件 ID**（DUP100），`son_type` 存**类型代码**（DUP）——文档化，不改名避免破坏现有 API | 现状即如此 |
+**接口语义**：`v1/variants/syri/pairs/` 从 `syri` 表 `GROUP BY` 去重得出已入库组合（无
+批次表）；`v1/variants/syri/structural/` 与 `v1/variants/syri/sequence/` 共用查询实现，
+仅 `son_type` 集合不同，参数为 `ref_genome_id + query_genome_id`（缺一报 40001）+
+`chrom/start/end/son_type/limit`，其中 `son_type` 支持逗号分隔多值。
+
+**幂等导入**：`scripts/import/import_syri.py` 先 `DELETE` 该 `(ref_id, query_id)` 旧行
+再 bulk_create，重跑一对不影响其他对。
 
 ### 4.2 B 域：群体 multi-sample VCF（真正的稀疏矩阵，全新表）
 
@@ -288,7 +300,7 @@ SYN1           1      1      1     ← 共线性块几乎全存在（矩阵中�
 
 | 字段 | 说明 |
 |---|---|
-| subject_type + subject_id | genome_pair 或 variation_set |
+| subject_type + subject_id | syri（成对比较）或 variation_set |
 | chrom | 染色体（或 `all`） |
 | snp_count / ins_count / del_count / sv_count | 计数，来源 `syri.summary` / `bcftools stats` |
 | density_json 可空 | 分 bin 密度（JBrowse histogram 直读） |
@@ -297,8 +309,7 @@ SYN1           1      1      1     ← 共线性块几乎全存在（矩阵中�
 
 ```mermaid
 erDiagram
-    species ||--o{ genome_pair : "ref_genome_id / query_genome_id"
-    genome_pair ||--o{ genome_synteny : "一对含 N 个事件(增强现有表)"
+    species ||--o{ syri : "ref_genome_id / query_genome_id"
 
     variation_set ||--o{ variant : "set_id"
     variant ||--o{ variant_genotype : "稀疏:只存非0/0行"
@@ -306,9 +317,8 @@ erDiagram
     sample }o--o| species : "有组装则互链"
 
     variation_file }o--o| species : "所属基因组"
-    variation_file }o--o| genome_pair : "成对文件"
     variation_file }o--o| variation_set : "群体文件"
-    genome_pair ||--o{ snp_stat : "统计汇总"
+    syri ||--o{ snp_stat : "统计汇总(按对)"
     variation_set ||--o{ snp_stat : "统计汇总"
     populations_info ||--o{ sample : "population 分组"
     populations_info ||--o{ variant_population : "预聚合按群体"
@@ -317,22 +327,15 @@ erDiagram
         int id PK
         string name UK "组装名 如 G.hirsutumAD1_TM-1_HAU_v1.1"
     }
-    genome_pair {
+    syri {
         int id PK
-        int ref_genome_id FK
-        int query_genome_id FK
-        string status
-        json summary_json
-    }
-    genome_synteny {
-        int id PK
-        int genome_pair_id FK "新增"
-        string Ref_genome_chr
-        int Ref_genome_start
-        int Ref_genome_end
-        string son_type "类型代码 DUP/INV/..."
-        string var_class "新增: SR/SEQ/ALIGN"
-        int sv_length "新增"
+        int ref_genome_id "→species.id 非硬FK"
+        int query_genome_id "→species.id"
+        string ref_genome_chr
+        int ref_start
+        int ref_end
+        string son_type "SR/SEQ 类型代码 DUP/INV/HDR/..."
+        int sv_length "导入时算"
     }
     variation_set {
         int id PK
@@ -381,7 +384,7 @@ erDiagram
     }
     snp_stat {
         int id PK
-        string subject_type "genome_pair / variation_set"
+        string subject_type "syri / variation_set"
         int subject_id
         int population_id FK "可空: 按群体分层(对齐 §2.5.2 第1点)"
         string chrom
@@ -400,11 +403,12 @@ erDiagram
 
 ## 5. 导入管线设计（对齐项目既有惯例）
 
-### 5.1 成对 SV：syri.out → genome_synteny
+### 5.1 成对 SV：syri.out → syri 单表
 
-- 新 Python 导入脚本（替代现有 `Genome_Variation.R` 的 RMySQL 直灌），沿用项目既有的 **TSV + `LOAD DATA LOCAL INFILE`** 快路径（settings 已开 `local_infile=True`；原参照脚本 `uniprot_import_all.py` 已随旧注释表下线删除，见 `scripts/import/unified_annotation_import.py`）。
-- 步骤：解析 `syri.out` 12 列 → 过滤 ShV（REF/ALT 为具体碱基的 SNP/短 Indel 行）→ 按 §1.2 打 `var_class` → 算 `sv_length`、长序列截断 → 落 TSV → LOAD DATA。
-- **幂等**：先 `INSERT/UPDATE genome_pair(status='running')` → `DELETE FROM genome_synteny WHERE genome_pair_id=?`（旧数据按 Ref/Query 双字段兼容删除）→ 导入 → 校验 → `status='verified'`。重跑一对不影响其他对。
+- Python 导入脚本 `scripts/import/import_syri.py`（ORM bulk_create，替代旧 RMySQL 直灌方案）。
+- 步骤：解析 `syri.out` 12 列 → 只保留 SR/SEQ 类型行（SNP/短 Indel 与对齐注释跳过）→ `-` 转 NULL → 算 `sv_length` → bulk_create。
+- **幂等**：先 `DELETE FROM syri WHERE ref_genome_id=? AND query_genome_id=?` 再导入，重跑一对不影响其他对。
+- **校验**：`--dry-run` 预览行数；导入后对照 `syri.summary` 计数。
 
 ### 5.2 群体 VCF：multi-sample VCF → 稀疏三表
 
@@ -422,15 +426,15 @@ erDiagram
 1. **命名规范**：`backend/data/genome_SV/{Ref}_vs_{Query}/` 下统一 `syri.out / syri.vcf.gz / syri.summary / snps.vcf.gz`；群体数据 `backend/data/population/{set_name}/{set_name}.chr{N}.vcf.gz`（按染色体切分，控制单文件体积、支持并行导入）。
 2. **台账即真相**：任何变异类文件必须先登记 `variation_file` 再被引用；页面下载/JBrowse 链接从台账生成，不手写路径。
 3. **上新基因组流程**（增量）：`SV.sh` 跑新对 → 导入脚本（幂等）→ `snp_stat` 刷新 → 台账登记 → 抽样校验。全程不触碰已有数据。
-4. **数据版本**：`genome_pair.status` + `variation_set.version` 管理；重跑提升版本号而非覆盖，旧数据标 `retired` 保留可回滚。
-5. **一致性巡检**：定期脚本比对 `syri.summary` 计数 vs `genome_synteny` 实际行数、台账 md5 vs 文件现状，产出差异报告。
+4. **数据版本**：`variation_set.version` 管理；成对 SV 重跑走 `import_syri.py` 的幂等删除重导。
+5. **一致性巡检**：定期脚本比对 `syri.summary` 计数 vs `syri` 表实际行数、台账 md5 vs 文件现状，产出差异报告。
 6. **查询场景 → 索引对照**：基因组对+染色体+类型浏览（A 域复合索引）；区间查询（`(set_id, chrom, pos)`）；某样本的全部 SV（`variant_genotype(sample_id)`）；长度/类型分布（`sv_length`/`svtype`）。后续启用 `urls.py:66` 预留的 `structural_variations/` 路由时按此对齐。
 
 ---
 
 ## 7. 分阶段落地路线（建议顺序）
 
-1. 阶段一：建 `genome_pair` + 增强 `genome_synteny`（索引/新列）+ Python 成对导入脚本，回灌已跑的基因组对；
+1. 阶段一（已完成，2026-12-08 收敛为单表）：`syri` 单表 + `scripts/import/import_syri.py` 成对导入脚本，回灌已跑的基因组对（现有 pair 67×84 已迁移）；
 2. 阶段二：`variation_file` 台账 + SNP 文件层索引化 + `snp_stat`，打通 JBrowse SV/SNP track；
 3. 阶段三：群体 VCF 四表 + 导入脚本 + `structural_variations/` API（现被注释）；
 4. 阶段四：预聚合（频率/密度）与前端可视化增强。

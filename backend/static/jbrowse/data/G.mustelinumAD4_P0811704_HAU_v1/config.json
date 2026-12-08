@@ -1,123 +1,73 @@
 {
-  "assemblies": [
-    {
-      "name": "G.mustelinumAD4_P0811704_HAU_v1",
-      "sequence": {
-        "type": "ReferenceSequenceTrack",
-        "trackId": "G.mustelinumAD4_P0811704_HAU_v1-ReferenceSequenceTrack",
-        "adapter": {
-          "type": "BgzipFastaAdapter",
-          "fastaLocation": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.genome.fa.gz",
-            "locationType": "UriLocation"
-          },
-          "faiLocation": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.genome.fa.gz.fai",
-            "locationType": "UriLocation"
-          },
-          "gziLocation": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.genome.fa.gz.gzi",
-            "locationType": "UriLocation"
-          }
-        }
-      }
-    },
-    {
-      "name": "G.mustelinumAD4_JGI_JGI-AD4",
-      "sequence": {
-        "type": "ReferenceSequenceTrack",
-        "trackId": "G.mustelinumAD4_JGI_JGI-AD4-ReferenceSequenceTrack",
-        "adapter": {
-          "type": "BgzipFastaAdapter",
-          "fastaLocation": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.genome.fa.gz",
-            "locationType": "UriLocation"
-          },
-          "faiLocation": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.genome.fa.gz.fai",
-            "locationType": "UriLocation"
-          },
-          "gziLocation": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.genome.fa.gz.gzi",
-            "locationType": "UriLocation"
-          }
-        }
-      }
+ "assemblies": [
+  {
+   "name": "G.mustelinumAD4_P0811704_HAU_v1",
+   "sequence": {
+    "type": "ReferenceSequenceTrack",
+    "trackId": "G.mustelinumAD4_P0811704_HAU_v1-ReferenceSequenceTrack",
+    "adapter": {
+     "type": "BgzipFastaAdapter",
+     "fastaLocation": {
+      "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.genome.fa.gz",
+      "locationType": "UriLocation"
+     },
+     "faiLocation": {
+      "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.genome.fa.gz.fai",
+      "locationType": "UriLocation"
+     },
+     "gziLocation": {
+      "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.genome.fa.gz.gzi",
+      "locationType": "UriLocation"
+     }
     }
-  ],
-  "configuration": {},
-  "connections": [],
-  "defaultSession": {
-    "name": "G.mustelinumAD4_P0811704_HAU_v1",
-    "views": [
-      {
-        "id": "linearGenomeView",
-        "type": "LinearGenomeView",
-        "tracks": [
-          {
-            "type": "FeatureTrack",
-            "configuration": "GFF",
-            "displays": [
-              {
-                "type": "LinearBasicDisplay",
-                "configuration": "GFF-LinearBasicDisplay"
-              }
-            ]
-          }
-        ]
-      }
-    ]
-  },
-  "tracks": [
-    {
+   }
+  }
+ ],
+ "configuration": {},
+ "connections": [],
+ "defaultSession": {
+  "name": "G.mustelinumAD4_P0811704_HAU_v1",
+  "views": [
+   {
+    "id": "linearGenomeView",
+    "type": "LinearGenomeView",
+    "tracks": [
+     {
       "type": "FeatureTrack",
-      "trackId": "GFF",
-      "name": "G.mustelinumAD4_P0811704_HAU_v1",
-      "adapter": {
-        "type": "Gff3TabixAdapter",
-        "gffGzLocation": {
-          "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.gff.gz",
-          "locationType": "UriLocation"
-        },
-        "index": {
-          "location": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.gff.gz.tbi",
-            "locationType": "UriLocation"
-          },
-          "indexType": "TBI"
-        }
-      },
-      "assemblyNames": [
-        "G.mustelinumAD4_P0811704_HAU_v1"
-      ]
-    },
-    {
-      "type": "SyntenyTrack",
-      "trackId": "sv_G.mustelinumAD4_P0811704_HAU_v1_vs_G.mustelinumAD4_JGI_JGI-AD4",
-      "name": "SV G.mustelinumAD4_P0811704_HAU_v1 vs G.mustelinumAD4_JGI_JGI-AD4",
-      "assemblyNames": [
-        "G.mustelinumAD4_P0811704_HAU_v1",
-        "G.mustelinumAD4_JGI_JGI-AD4"
-      ],
-      "adapter": {
-        "type": "PAFAdapter",
-        "pafLocation": {
-          "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1_vs_G.mustelinumAD4_JGI_JGI-AD4.paf.gz",
-          "locationType": "UriLocation"
-        },
-        "queryAssembly": "G.mustelinumAD4_P0811704_HAU_v1",
-        "targetAssembly": "G.mustelinumAD4_JGI_JGI-AD4"
-      },
+      "configuration": "GFF",
       "displays": [
-        {
-          "type": "LinearSyntenyDisplay",
-          "configuration": {
-            "type": "LinearSyntenyDisplay",
-            "trackIds": [],
-            "middle": true
-          }
-        }
+       {
+        "type": "LinearBasicDisplay",
+        "configuration": "GFF-LinearBasicDisplay"
+       }
       ]
-    }
+     }
+    ]
+   }
   ]
+ },
+ "tracks": [
+  {
+   "type": "FeatureTrack",
+   "trackId": "GFF",
+   "name": "G.mustelinumAD4_P0811704_HAU_v1",
+   "adapter": {
+    "type": "Gff3TabixAdapter",
+    "gffGzLocation": {
+     "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.gff.gz",
+     "locationType": "UriLocation"
+    },
+    "index": {
+     "location": {
+      "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.gff.gz.tbi",
+      "locationType": "UriLocation"
+     },
+     "indexType": "TBI"
+    }
+   },
+   "assemblyNames": [
+    "G.mustelinumAD4_P0811704_HAU_v1"
+   ]
+  }
+ ]
 }

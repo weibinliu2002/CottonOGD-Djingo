@@ -53,6 +53,12 @@ urlpatterns = [
          serve_large_file, name='serve_large_file_static'),
     path('synteny/<str:source_id_to_target_id>/work/<str:filename>',
          serve_synteny_file, name='serve_synteny_file'),
+    # JBrowse 前端包：生产由 nginx alias 直出。开发环境 DEBUG=False 时
+    # django.conf.urls.static.static() 不生效，必须在此显式回退，否则 vite
+    # 代理拿到 SPA 的 index.html（text/html），JBrowse 模块脚本无法加载。
+    re_path(r'^assets/jbrowse/(?P<path>.*)$', static_serve,
+            kwargs={'document_root': os.path.join(
+                settings.BASE_DIR, 'static', 'jbrowse')}),
     # 旧下载别名（保留原 URL 兼容 nginx 现有 location；新前端应改用 v1 路径）
     path('download_genome/<str:genome_id>/<str:file_type>',
          download_genome_file, name='download_genome_file'),

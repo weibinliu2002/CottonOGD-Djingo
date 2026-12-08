@@ -22,9 +22,7 @@ from CottonOGD.common.errors import (
 )
 from CottonOGD.common.subprocess import run_cmd
 from CottonOGD.models import (
-    GenomePair,
-    SyriSR,
-    SyriSeq,
+    Syri,
     Variant,
     VariationFile,
     VariationSet,
@@ -66,60 +64,64 @@ def _region_filter(qs, chrom=None, start=None, end=None, pos_field='pos'):
 # ---------------------------------------------------------------------------
 # SyRI 结构变异
 # ---------------------------------------------------------------------------
+# SR（结构重排）与 SEQ（序列级注释）同表，按 son_type 集合区分。
+SR_SON_TYPES = ('SYN', 'INV', 'TRANS', 'INVTR', 'DUP', 'INVDP')
+SEQ_SON_TYPES = ('HDR', 'TDM', 'CPG', 'CPL')
+
+
 def syri_pairs() -> dict:
-    rows = GenomePair.objects.values(
-        'id', 'ref_genome_id', 'query_genome_id', 'status',
-        'syri_version', 'created_at').order_by('id')
+    """已入库的成对比较组合（从 syri 表去重得出，无批次表）。"""
+    rows = (Syri.objects
+            .values('ref_genome_id', 'query_genome_id')
+            .annotate(count=Count('id'))
+            .order_by('ref_genome_id', 'query_genome_id'))
     return {'pairs': list(rows)}
 
 
-def _resolve_pair_id(pair_id=None, ref_genome_id=None,
-                     query_genome_id=None):
-    pair_id = _int_or_none(pair_id)
-    if pair_id:
-        return pair_id
-    ref_genome_id = _int_or_none(ref_genome_id)
-    query_genome_id = _int_or_none(query_genome_id)
-    if ref_genome_id and query_genome_id:
-        pair = GenomePair.objects.filter(
-            ref_genome_id=ref_genome_id,
-            query_genome_id=query_genome_id).first()
-        if pair:
-            return pair.id
+def _resolve_pair(ref_genome_id=None, query_genome_id=None):
+    ref_id = _int_or_none(ref_genome_id)
+    query_id = _int_or_none(query_genome_id)
+    if ref_id and query_id:
+        return ref_id, query_id
     raise ValidationError(
-        'pair_id or (ref_genome_id, query_genome_id) is required')
+        'ref_genome_id and query_genome_id are required')
 
 
-def _syri_query(model, pair_id=None, ref_genome_id=None,
-                query_genome_id=None, chrom=None, start=None, end=None,
+def _syri_query(son_types, ref_genome_id=None, query_genome_id=None,
+                chrom=None, start=None, end=None,
                 son_type=None, limit=None) -> dict:
-    pair_id = _resolve_pair_id(pair_id, ref_genome_id, query_genome_id)
+    ref_id, query_id = _resolve_pair(ref_genome_id, query_genome_id)
     chrom = (chrom or '').strip() or None
-    son_type = (son_type or '').strip() or None
+    # son_type 支持逗号分隔的多值（如 "SYN,INV"）
+    wanted = [t.strip() for t in (son_type or '').split(',') if t.strip()]
     start, end = _int_or_none(start), _int_or_none(end)
     limit = _clamp(limit, 500, MAX_SYRI_ROWS)
 
-    qs = model.objects.filter(genome_pair_id=pair_id)
+    qs = Syri.objects.filter(ref_genome_id=ref_id,
+                             query_genome_id=query_id,
+                             son_type__in=son_types)
     if chrom:
         qs = qs.filter(ref_genome_chr=chrom)
-    if son_type:
-        qs = qs.filter(son_type=son_type)
+    if wanted:
+        qs = qs.filter(son_type__in=wanted)
     qs = _region_filter(qs, None, start, end, pos_field='ref_start')
     rows = list(qs.order_by('ref_genome_chr', 'ref_start')[:limit].values())
 
-    type_stat = list(model.objects.filter(genome_pair_id=pair_id)
-                     .values('son_type')
+    stat_qs = Syri.objects.filter(ref_genome_id=ref_id,
+                                  query_genome_id=query_id,
+                                  son_type__in=son_types)
+    type_stat = list(stat_qs.values('son_type')
                      .annotate(count=Count('id')).order_by('son_type'))
-    return {'pair_id': pair_id, 'count': len(rows),
-            'type_stat': type_stat, 'rows': rows}
+    return {'ref_genome_id': ref_id, 'query_genome_id': query_id,
+            'count': len(rows), 'type_stat': type_stat, 'rows': rows}
 
 
 def syri_structural(**kwargs) -> dict:
-    return _syri_query(SyriSR, **kwargs)
+    return _syri_query(SR_SON_TYPES, **kwargs)
 
 
 def syri_sequence(**kwargs) -> dict:
-    return _syri_query(SyriSeq, **kwargs)
+    return _syri_query(SEQ_SON_TYPES, **kwargs)
 
 
 # ---------------------------------------------------------------------------

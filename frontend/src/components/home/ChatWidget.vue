@@ -13,7 +13,7 @@ const { t } = useI18n()
  * AI 对话组件，对接后端 POST /CottonOGD_api/ai/chat/
  * 契约（服务端 ai_chat.py）：
  * - 请求 { message, clear_history? }，认证由 http.js 统一携带（Bearer / cookie）
- * - 响应 { success, answer, tool_calls: [{name, arguments, elapsed_ms}], history_turns }
+ * - 响应（经 http.js 解包信封后）{ answer, tool_calls: [{name, arguments, elapsed_ms}], history_turns }
  * - 对话历史保存在服务端（Redis），前端不回传历史
  */
 interface ToolCall {
@@ -72,7 +72,9 @@ async function sendMessage() {
   try {
     const res = await apiPost<AiChatResult>(CHAT_API, { message: text, clear_history: pendingClear.value }, { timeout: AI_TIMEOUT_MS })
     pendingClear.value = false
-    if (res && res.success && res.answer) {
+    // http.js 已解包信封，res 即 { answer, tool_calls, history_turns }；
+    // 成功以 answer 存在为准（后端正常返回不含 success 字段）
+    if (res && res.answer) {
       messages.value.push({ role: 'assistant', content: res.answer, tools: res.tool_calls })
     } else {
       messages.value.push({ role: 'assistant', content: res?.error || t('chat_error') })

@@ -1,0 +1,26 @@
+# ---------- SequenceServer（iframe /blast/） ----------
+# SequenceServer 以子路径 /blast/ 挂在站点下。关键点：上游(Sinatra)返回的
+# Location 是按请求 Host 拼出来的绝对地址(http://<host>/<jid>)，不含 /blast 前缀。
+# 若不重写，浏览器会跳到站点根路径 /<jid> → SPA fallback → 打开的是前端首页，
+# 而不是 BLAST 结果页。因此必须用 proxy_redirect 统一补上 /blast 前缀。
+location ^~ /blast/ {
+    proxy_pass http://127.0.0.1:4567/;         # ⚠️ 修改此处：尾斜杠用于去掉 /blast 前缀
+    # 把上游 Location（绝对或根相对）改写成 /blast/<path>：
+    #   https://<host>/<jid>  →  /blast/<jid>
+    #   /<jid>                →  /blast/<jid>
+    proxy_redirect ~^(?:https?://[^/]+)?(/.*)$ /blast$1;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade           $http_upgrade;
+    proxy_set_header Connection        "upgrade";
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 600s;   # BLAST 任务较慢
+}
+location = /blast { return 301 /blast/; }
+# SequenceServer 页面内绝对路径资源
+location ^~ /css/    { proxy_pass http://127.0.0.1:4567; proxy_set_header Host $host; }
+location ^~ /js/     { proxy_pass http://127.0.0.1:4567; proxy_set_header Host $host; }
+location ^~ /fonts/  { proxy_pass http://127.0.0.1:4567; proxy_set_header Host $host; }
+location ^~ /images/ { proxy_pass http://127.0.0.1:4567; proxy_set_header Host $host; }

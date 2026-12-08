@@ -32,7 +32,7 @@ if SYNTENY_ENABLED:
     def _synteny_targets():
         """配置要算的配对：'all' | 'test' | [(source, target), ...]。"""
         which = synteny_cfg["pairs"]
-        allp = _read_pairs()
+        allp = filter_pairs(_read_pairs())
         if which == "all":
             return allp
         wanted = synteny_cfg["test_pairs"] if which == "test" else which
@@ -44,14 +44,15 @@ if SYNTENY_ENABLED:
     rule prepare_synteny_input:
         """从蛋白 FASTA + GFF 构建 jcvi 所需的 {genome}.pep + {genome}.bed。"""
         input:
+            # genes.fixed.gff 是 pro_longest 的上游，只作为路径参数传入。
             pro=os.path.join(RESULTS_DIR, "{genome}", "longest", "pro_longest.fasta"),
-            gff=os.path.join(RESULTS_DIR, "{genome}", "sequences", "genes.fixed.gff"),
         output:
             pep=os.path.join(SYNTENY_ROOT, "input", "{genome}.pep"),
             bed=os.path.join(SYNTENY_ROOT, "input", "{genome}.bed"),
         params:
             script=os.path.join(SYN_SCRIPTS, "prepare_synteny_input.py"),
             python=PYTHON,
+            gff=os.path.join(RESULTS_DIR, "{genome}", "sequences", "genes.fixed.gff"),
         threads: 1
         resources:
             mem_mb=2000
@@ -59,7 +60,7 @@ if SYNTENY_ENABLED:
             """
             set -euo pipefail
             mkdir -p "$(dirname {output.pep})"
-            {params.python} {params.script} --pro {input.pro} --gff {input.gff} \
+            {params.python} {params.script} --pro {input.pro} --gff {params.gff} \
                 --out-pep {output.pep} --out-bed {output.bed}
             """
 
@@ -108,8 +109,12 @@ if SYNTENY_ENABLED:
     ]
 
     # 自配对：每个基因组与自身比较，供复制/微共线性查询复用预计算结果。
+    # 自配对只依赖该基因组自己的产物，所以限定物种时按 SAMPLE_MAP 收敛，
+    # 而不是要求配对两端都被选中（否则单物种运行会连自配对一起丢掉）。
     _genomes = sorted({g for p in _read_pairs()
                        for g in (p["source_id"], p["target_id"])})
+    if SPECIES_FILTER_ACTIVE:
+        _genomes = [g for g in _genomes if g in SAMPLE_MAP]
     _synteny_json_targets += [
         os.path.join(SYNTENY_ROOT, f"{g}_to_{g}", "synteny.json")
         for g in _genomes

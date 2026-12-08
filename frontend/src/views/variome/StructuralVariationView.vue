@@ -9,9 +9,9 @@
       </template>
 
       <el-form @submit.prevent="handleSubmit" label-width="180px">
-        <el-form-item :label="t('pairwise_batch')">
-          <el-select v-model="pairId" :placeholder="t('pairwise_batch')" style="width: 100%" :loading="pairsLoading">
-            <el-option v-for="p in pairs" :key="p.id" :label="`Ref:${p.ref_genome_id} × Query:${p.query_genome_id} (${p.status})`" :value="p.id" />
+        <el-form-item :label="t('genome_pair_title')">
+          <el-select v-model="pairKey" :placeholder="t('genome_pair_title')" style="width: 100%" :loading="pairsLoading">
+            <el-option v-for="p in pairs" :key="pairId(p)" :label="`Ref:${p.ref_genome_id} × Query:${p.query_genome_id} (${p.count})`" :value="pairId(p)" />
           </el-select>
         </el-form-item>
 
@@ -93,16 +93,6 @@
       <div ref="pieRef" class="chart-box"></div>
     </el-card>
 
-    <el-dialog v-model="seqVisible" :title="t('sequence_annotation')" width="80%">
-      <el-table :data="seqRecords" style="width: 100%" max-height="400">
-        <el-table-column prop="ref_genome_chr" :label="t('chromosome')" width="120" />
-        <el-table-column prop="ref_start" :label="t('start_position')" width="120" />
-        <el-table-column prop="ref_end" :label="t('end_position')" width="120" />
-        <el-table-column prop="son_type" :label="t('variation_type')" width="120" />
-        <el-table-column prop="sv_length" :label="'Size'" width="100" />
-      </el-table>
-    </el-dialog>
-
     <el-backtop :right="40" :bottom="40" />
   </div>
 </template>
@@ -115,10 +105,8 @@ import echarts from '@/utils/echarts'
 import {
   getSyriPairs,
   getSyriStructural,
-  getSyriSequence,
   type SyriPair,
   type SyriStructural,
-  type SyriSequence,
   type TypeStat,
 } from '@/api/index'
 import { useEnhancedTable } from '@/composables/core/useEnhancedTable'
@@ -128,7 +116,11 @@ const { t } = useI18n()
 
 const pairs = ref<SyriPair[]>([])
 const pairsLoading = ref(false)
-const pairId = ref<number | undefined>(undefined)
+const pairKey = ref<string | undefined>(undefined)
+
+// pairs 无主键，用 "ref×query" 字符串作为选择器的 value
+const pairId = (p: SyriPair) => `${p.ref_genome_id}x${p.query_genome_id}`
+const selectedPair = () => pairs.value.find((p) => pairId(p) === pairKey.value)
 const chromosome = ref('')
 const start = ref<number | undefined>(undefined)
 const end = ref<number | undefined>(undefined)
@@ -142,9 +134,6 @@ const typeStat = ref<TypeStat[]>([])
 const loading = ref(false)
 const searched = ref(false)
 const error = ref('')
-
-const seqVisible = ref(false)
-const seqRecords = ref<SyriSequence[]>([])
 
 const pieRef = ref<HTMLElement | null>(null)
 let pieChart: echarts.ECharts | null = null
@@ -173,7 +162,7 @@ onMounted(async () => {
   try {
     const res = await getSyriPairs()
     pairs.value = res.data ?? []
-    if (pairs.value.length) pairId.value = pairs.value[0]!.id
+    if (pairs.value.length) pairKey.value = pairId(pairs.value[0]!)
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -182,15 +171,16 @@ onMounted(async () => {
 })
 
 const fillExample = () => {
-  if (pairs.value.length) pairId.value = pairs.value[0]!.id
+  if (pairs.value.length) pairKey.value = pairId(pairs.value[0]!)
   chromosome.value = 'Ghir_A01'
   start.value = 1
   end.value = 1000000
 }
 
 const handleSubmit = async () => {
-  if (pairId.value === undefined) {
-    error.value = t('pairwise_batch')
+  const pair = selectedPair()
+  if (!pair) {
+    error.value = t('syri_pair')
     return
   }
   loading.value = true
@@ -198,11 +188,12 @@ const handleSubmit = async () => {
   error.value = ''
   try {
     const res = await getSyriStructural({
-      pair_id: pairId.value,
-      ref_chr: chromosome.value || undefined,
+      ref_genome_id: pair.ref_genome_id,
+      query_genome_id: pair.query_genome_id,
+      chrom: chromosome.value || undefined,
       start: start.value,
       end: end.value,
-      types: types.value.length ? types.value : undefined,
+      son_type: types.value.length ? types.value.join(',') : undefined,
       limit: limit.value,
     })
     records.value = res.data?.rows ?? []
@@ -215,23 +206,6 @@ const handleSubmit = async () => {
     error.value = e?.message || String(e)
   } finally {
     loading.value = false
-  }
-}
-
-const openSequence = async (row: SyriStructural) => {
-  if (pairId.value === undefined) return
-  seqVisible.value = true
-  try {
-    const res = await getSyriSequence({
-      pair_id: pairId.value,
-      ref_chr: row.ref_genome_chr,
-      start: row.ref_start,
-      end: row.ref_end,
-      types: [row.son_type],
-    })
-    seqRecords.value = res.data?.rows ?? []
-  } catch (e: any) {
-    seqRecords.value = []
   }
 }
 

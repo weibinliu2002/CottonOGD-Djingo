@@ -8,7 +8,7 @@ _PHYLO = config.get("phylogeny", {}) or {}
 if _PHYLO.get("enabled", False):
     rule itak_phylogeny:
         input:
-            validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
+            # pro.fa / itak 分类表都已间接依赖 validation.done，不再重复声明。
             proteins=os.path.join(RESULTS_DIR, "{species}", "sequences", "pro.fa"),
             tf=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "tf_classification.txt"),
             shiu=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "shiu_classification.txt"),

@@ -17,13 +17,12 @@ def _param(request, *names, default=None):
 @api_view(['GET', 'POST'])
 @v1_api
 def syri_pairs(request):
-    """GET|POST /v1/variants/syri/pairs/ — 成对比较批次。"""
+    """GET|POST /v1/variants/syri/pairs/ — 已入库的成对比较组合。"""
     return ok(service.syri_pairs())
 
 
 def _syri_params(request):
     return {
-        'pair_id': _param(request, 'pair_id'),
         'ref_genome_id': _param(request, 'ref_genome_id'),
         'query_genome_id': _param(request, 'query_genome_id'),
         'chrom': _param(request, 'chrom'),

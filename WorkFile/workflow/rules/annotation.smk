@@ -68,8 +68,8 @@ if _FA_ENABLED:
         rule run_eggnog:
             """运行 eggNOG-mapper。"""
             input:
+                # validation.done 是 proteins 的上游，无需重复声明。
                 proteins=annotation_proteins,
-                validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
             output:
                 annotations=os.path.join(RESULTS_DIR, "{species}", "annotation", "eggnog", "{species}.emapper.annotations"),
                 hits=os.path.join(RESULTS_DIR, "{species}", "annotation", "eggnog", "{species}.emapper.hits"),
@@ -132,8 +132,8 @@ if _FA_ENABLED:
 
             若 legacy 结果齐全则直接复制分类表（只读，不移动/删除），跳过 iTAK 计算。"""
             input:
+                # validation.done 是 proteins 的上游，无需重复声明。
                 proteins=annotation_proteins,
-                validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
             output:
                 tf=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "tf_classification.txt"),
                 shiu=os.path.join(RESULTS_DIR, "{species}", "annotation", "itak", "shiu_classification.txt"),
@@ -192,8 +192,8 @@ if _FA_ENABLED:
         rule run_uniprot:
             """UniProt BLASTP（逐基因组）。"""
             input:
+                # validation.done 是 proteins 的上游，无需重复声明。
                 proteins=annotation_proteins,
-                validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
             output:
                 m8=os.path.join(RESULTS_DIR, "{species}", "annotation", "uniprot", "best_hits.m8"),
             params:
@@ -238,8 +238,8 @@ if _FA_ENABLED:
         rule run_interproscan:
             """InterProScan（逐基因组）。"""
             input:
+                # validation.done 是 proteins 的上游，无需重复声明。
                 proteins=annotation_proteins,
-                validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
             output:
                 tsv=os.path.join(RESULTS_DIR, "{species}", "annotation", "interproscan", "{species}.tsv"),
                 # 蛋白坐标的 GFF3（JBrowse InterProScan 轨道的输入）。

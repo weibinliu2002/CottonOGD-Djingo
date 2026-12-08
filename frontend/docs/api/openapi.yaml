@@ -1390,7 +1390,7 @@ paths:
   /CottonOGD_api/api/v1/variants/syri/pairs/:
     get:
       operationId: CottonOGD_api_api_v1_variants_syri_pairs_retrieve
-      description: GET|POST /v1/variants/syri/pairs/ — 成对比较批次。
+      description: GET|POST /v1/variants/syri/pairs/ — 已入库的成对比较组合（syri 单表 GROUP BY 去重）。
       tags:
       - CottonOGD_api
       security:
@@ -1401,7 +1401,7 @@ paths:
           description: No response body
     post:
       operationId: CottonOGD_api_api_v1_variants_syri_pairs_create
-      description: GET|POST /v1/variants/syri/pairs/ — 成对比较批次。
+      description: GET|POST /v1/variants/syri/pairs/ — 已入库的成对比较组合（syri 单表 GROUP BY 去重）。
       tags:
       - CottonOGD_api
       security:

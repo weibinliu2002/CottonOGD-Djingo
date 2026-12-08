@@ -394,6 +394,16 @@
     "jbrowse_views": "JBrowse视图",
     "jbrowse_views_": "JBrowse视图 ",
     "jbrowse_visualization": "JBrowse可视化",
+    "jbrowse_select_genomes": "选择基因组（可多选）",
+    "jbrowse_multi_genome_hint": "选择 1 个基因组浏览；选择 2 个可做点图/共线性比较；选择 3 个及以上将同屏展示多个线性视图。",
+    "jbrowse_tracks": "注释轨道",
+    "jbrowse_compare": "比较方式",
+    "jbrowse_compare_none": "不比较",
+    "jbrowse_compare_two_only": "比较仅在恰好选择 2 个基因组时可用",
+    "jbrowse_load_bam": "加载 BAM 表达数据（如有）",
+    "jbrowse_locus": "定位",
+    "jbrowse_locus_placeholder": "如 Ghir_A01:1-1000000（留空显示首条染色体）",
+    "jbrowse_load_view": "加载视图",
     "keep_sequences_between_50_10000_characters": "保持序列长度在50-10,000个字符之间",
     "kegg_annotation": "KEGG注释",
     "kegg_annotation_results": "KEGG注释结果",
@@ -659,7 +669,6 @@
     "p_value_threshold_must_be_between_0_and_1": "P值阈值必须在0到1之间",
     "page": "页码",
     "page_under_development": "此页面正在开发中...",
-    "pairwise_batch": "比对批次",
     "parent_variation": "父变异",
     "partners_citations": "合作伙伴与引用",
     "paste": "粘贴",
@@ -1041,6 +1050,7 @@
     "es": "ES",
     "nes": "NES",
     "go_enrichment_plot": "GO 富集图",
-    "enrichment_plot": "富集图"
+    "enrichment_plot": "富集图",
+    "syri_pair": "成对比较组合"
   }
 }

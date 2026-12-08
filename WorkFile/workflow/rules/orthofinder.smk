@@ -31,10 +31,8 @@ rule prepare_orthofinder_inputs:
       2. 其余物种用 `orthofinder --assign ... --core ...` 加入；
       3. 新物种同理用 `--assign`/`--core`，不做全量 rerun。注意 OrthoFinder 3.x
          的 `-op` 只准备输入文件，不追加物种，不可用于增量更新。"""
-    output:
-        # OrthoFinder 聚合目录是跨基因组的产物，留在 results/ 根（RESULTS_ROOT）。
-        directory(os.path.join(RESULTS_ROOT, "orthofinder", "input")),
-    params:
+    input:
+        # 必须作为 input 声明，否则本规则不会被排在 longest_protein 之后。
         # 用净化后的蛋白（internal stop 已替换为 X）：与 InterProScan 使用同一
         # 份 <prefix>.sanitized.fasta，保证跨工具输入一致。若某物种尚未跑过
         # InterProScan（无 sanitized 文件），回退到原始 pro_longest.fasta。
@@ -46,6 +44,9 @@ rule prepare_orthofinder_inputs:
             else os.path.join(RESULTS_DIR, s["id"], "longest", "pro_longest.fasta")
             for s in SAMPLES
         ],
+    output:
+        # OrthoFinder 聚合目录是跨基因组的产物，留在 results 根（RESULTS_ROOT）。
+        directory(os.path.join(RESULTS_ROOT, "orthofinder", "input")),
     threads: 1
     resources:
         mem_mb=resource("qc", "mem_mb") or 8000
@@ -53,7 +54,7 @@ rule prepare_orthofinder_inputs:
         """
         set -euo pipefail
         mkdir -p {output}
-        for f in {params.longest}; do
+        for f in {input.longest}; do
             ln -sf "$(readlink -f "$f")" "{output}/$(basename "$(dirname "$(dirname "$f")")").fa"
         done
         """
@@ -70,7 +71,8 @@ rule orthofinder:
         orthofinder=TOOLS["orthofinder"],
         threads=module_opt("orthofinder", "threads", 32),
         search=module_opt("orthofinder", "search", "diamond"),
-        coreresult=module_opt('orthofinder,'data','/data/web/CottonOGD/OGD/backend/data/Orthofinder')
+        coreresult=module_opt("orthofinder", "coreresult",
+                              "/data/web/CottonOGD/OGD/backend/data/Orthofinder")
     threads: module_opt("orthofinder", "threads", 32)
     resources:
         mem_mb=resource("orthofinder", "mem_mb") or 64000

@@ -107,8 +107,10 @@ if ID_MAP_ENABLED:
         自配对（source == target）被排除：liftOver chain 只在不同基因组间有意义。
         基因组内共线性由 synteny 模块产出。"""
         selected = idmap_cfg["pairs"]  # 'test' | 'all' | explicit list
-        all_pairs = [p for p in _read_pairs_tsv()
-                     if p["source_id"] != p["target_id"]]
+        all_pairs = filter_pairs(
+            [p for p in _read_pairs_tsv()
+             if p["source_id"] != p["target_id"]]
+        )
         if selected == "all":
             return all_pairs
         wanted = idmap_cfg["test_pairs"] if selected == "test" else selected

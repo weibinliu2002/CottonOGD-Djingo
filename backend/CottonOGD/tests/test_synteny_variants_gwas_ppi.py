@@ -11,12 +11,11 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from CottonOGD.models import (
-    GenomePair,
     GwasAccession,
     GwasAssociation,
     GwasPhenotype,
     GwasTrait,
-    SyriSR,
+    Syri,
     Variant,
     VariationSet,
 )
@@ -187,13 +186,10 @@ class VariantsApiTests(TestCase):
         self.client = APIClient()
         self.set = VariationSet.objects.create(name='pan', caller='v1',
                                                sample_count=10)
-        self.pair = GenomePair.objects.create(ref_genome_id=1,
-                                              query_genome_id=2,
-                                              status='imported')
-        SyriSR.objects.create(genome_pair_id=self.pair.id,
-                              ref_genome_chr='A01', ref_start=100,
-                              ref_end=200, query_start=10, query_end=20,
-                              son_type='INV')
+        Syri.objects.create(ref_genome_id=1, query_genome_id=2,
+                            ref_genome_chr='A01', ref_start=100,
+                            ref_end=200, query_start=10, query_end=20,
+                            son_type='INV')
         self.variant = Variant.objects.create(
             set_id=self.set.id, chrom='A01', pos=150, end_pos=150,
             svtype='SNP', ref='A', alt='T', qual=30.0, filter='PASS')
@@ -201,17 +197,40 @@ class VariantsApiTests(TestCase):
     def test_syri_pairs(self):
         data = assert_ok(self.client.get(f'{V1}/variants/syri/pairs/'))
         self.assertEqual(len(data['pairs']), 1)
+        self.assertEqual(data['pairs'][0]['ref_genome_id'], 1)
+        self.assertEqual(data['pairs'][0]['query_genome_id'], 2)
 
     def test_syri_structural(self):
         data = assert_ok(self.client.get(
             f'{V1}/variants/syri/structural/',
-            {'pair_id': self.pair.id, 'chrom': 'A01'}))
+            {'ref_genome_id': 1, 'query_genome_id': 2, 'chrom': 'A01'}))
         self.assertEqual(data['count'], 1)
         self.assertEqual(data['type_stat'], [{'son_type': 'INV', 'count': 1}])
 
     def test_syri_structural_missing_pair(self):
         assert_error(self.client.get(f'{V1}/variants/syri/structural/'),
                      code=40001)
+
+    def test_syri_structural_multiple_types(self):
+        Syri.objects.create(ref_genome_id=1, query_genome_id=2,
+                            ref_genome_chr='A01', ref_start=300,
+                            ref_end=400, query_start=30, query_end=40,
+                            son_type='SYN')
+        data = assert_ok(self.client.get(
+            f'{V1}/variants/syri/structural/',
+            {'ref_genome_id': 1, 'query_genome_id': 2, 'son_type': 'INV,SYN'}))
+        self.assertEqual(data['count'], 2)
+
+    def test_syri_sequence(self):
+        Syri.objects.create(ref_genome_id=1, query_genome_id=2,
+                            ref_genome_chr='A01', ref_start=500,
+                            ref_end=600, query_start=50, query_end=60,
+                            son_type='HDR')
+        data = assert_ok(self.client.get(
+            f'{V1}/variants/syri/sequence/',
+            {'ref_genome_id': 1, 'query_genome_id': 2}))
+        self.assertEqual(data['count'], 1)
+        self.assertEqual(data['type_stat'], [{'son_type': 'HDR', 'count': 1}])
 
     def test_sets(self):
         data = assert_ok(self.client.get(f'{V1}/variants/sets/'))

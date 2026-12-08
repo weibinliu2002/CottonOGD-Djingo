@@ -344,33 +344,6 @@ class SearchCache(models.Model):
         db_table = "search_cache"
         verbose_name = "搜索缓存"
 
-class  Genome_Synteny(models.Model):
-    """基因组synteny表"""
-    id = models.BigAutoField(primary_key=True)
-    Ref_genome = models.IntegerField(default='0')
-    Query_genome = models.IntegerField(default='0')
-    
-    Ref_genome_chr = models.CharField(max_length=100, blank=True, null=True)
-    Ref_genome_start = models.IntegerField()
-    Ref_genome_end = models.IntegerField()
-    Ref_seq=models.TextField(blank=True, null=True)
-    Alt_seq=models.TextField(blank=True, null=True)
-    Query_genome_chr = models.CharField(max_length=100, blank=True, null=True)
-    Query_genome_start = models.IntegerField(blank=True, null=True)
-    Query_genome_end = models.IntegerField()
-    Variation_type = models.CharField(max_length=100, blank=True, null=True)
-    Parent_Variation=models.CharField(max_length=100, blank=True, null=True)
-    son_type=models.CharField(max_length=100, blank=True, null=True)
-    copygain=models.CharField(max_length=100, blank=True, null=True)
-    def __str__(self):
-        return self.Ref_genome_chr
-    class Meta:
-        db_table = 'genome_synteny'
-        indexes = [
-            models.Index(fields=['id']),
-        ]
-
-
 class GoTerm(models.Model):
     """GO术语模型，存储术语基本信息"""
     id = models.CharField(max_length=20, primary_key=True)  # GO ID（如GO:0008150）
@@ -628,59 +601,29 @@ class OrthofinderDuplication(models.Model):
 # 基因组结构变异（Genome SV）数据模型
 #
 # 设计依据：docs/backend/topics/genome_sv.md
-# SyRI 成对比较被纵向拆分：
-#   - 结构重排（SR：SYN/INV/TRANS/INVTR/DUP/INVDP）→ SyriSR
-#   - 序列级注释（SEQ：INS/DEL/CPG/CPL/HDR/TDM）   → SyriSeq
+# SyRI 成对比较产物收敛为单表 Syri（原 syri_sr / syri_seq / genome_pair 三表
+# 合并）：结构重排（SR：SYN/INV/TRANS/INVTR/DUP/INVDP）与序列级注释
+# （SEQ：INS/DEL/CPG/CPL/HDR/TDM）按 son_type 区分，共用同一 schema；
 # 对齐注释（SYNAL/NOTAL 等）不落库。
+# 查询维度即 (ref_genome_id, query_genome_id)，无独立批次表。
 # 群体 multi-sample VCF 单独成 B 域（Variant + 稀疏三表）。
 # 短变异（SNP/短 Indel）明细不进库，仅登记文件台账 + 统计汇总。
 #
-# 惯例对齐：genome 引用沿用项目既有整数引用（Genome_Synteny.Ref_genome），
+# 惯例对齐：基因组引用沿用项目既有整数引用（species.id），
 # 不建硬 FK；基因组维表为 species（name 唯一）。
 # ======================================================================
 
 
-class GenomePair(models.Model):
-    """一次 SyRI 成对比较的批次锚点（幂等重跑靠它）。
+class Syri(models.Model):
+    """SyRI 成对比较变异事件（SR 结构重排 + SEQ 序列级注释，单表）。
 
-    每个 (ref_genome_id, query_genome_id) 唯一。旧 genome_synteny 数据可保持
-    genome_pair_id 为 NULL 向后兼容。
+    字段对齐 syri.out 12 列。SR/SEQ 由 son_type 区分
+    （SR: SYN/INV/TRANS/INVTR/DUP/INVDP；SEQ: HDR/TDM/CPG/CPL）。
+    ref/query 双向区间。
     """
     id = models.BigAutoField(primary_key=True)
     ref_genome_id = models.IntegerField(default=0)     # → species.id（整数引用，非硬 FK）
     query_genome_id = models.IntegerField(default=0)   # → species.id
-    minimap2_params = models.CharField(max_length=255, blank=True, null=True)  # 如 asm5 --eqx
-    syri_version = models.CharField(max_length=50, blank=True, null=True)
-    status = models.CharField(max_length=20, blank=True, null=True,
-                              default='running')  # running/imported/verified/retired
-    summary_json = models.JSONField(blank=True, null=True)  # syri.summary 结构化
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        db_table = 'genome_pair'
-        constraints = [
-            models.UniqueConstraint(
-                fields=['ref_genome_id', 'query_genome_id'],
-                name='uk_genome_pair_ref_query')
-        ]
-        indexes = [
-            models.Index(fields=['status']),
-        ]
-
-    def __str__(self):
-        return f"pair({self.ref_genome_id}x{self.query_genome_id})"
-
-
-class SyriSR(models.Model):
-    """SyRI 结构重排（SR）：共线性块/倒位/易位/重复等。
-
-    字段对齐 syri.out 12 列 + 设计稿 §1.1。ref/query 双向区间。
-    """
-    id = models.BigAutoField(primary_key=True)
-    genome_pair_id = models.IntegerField(blank=True, null=True)  # → genome_pair.id（新数据带，旧 NULL）
-    ref_genome_id = models.IntegerField(default=0)
-    query_genome_id = models.IntegerField(default=0)
     ref_genome_chr = models.CharField(max_length=100, blank=True, null=True)
     ref_start = models.IntegerField()
     ref_end = models.IntegerField()
@@ -691,50 +634,13 @@ class SyriSR(models.Model):
     query_end = models.IntegerField()
     event_id = models.CharField(max_length=100, blank=True, null=True)   # 第 9 列事件 ID，如 DUP100
     parent_event = models.CharField(max_length=100, blank=True, null=True)  # 第 10 列父事件 ID
-    son_type = models.CharField(max_length=100, blank=True, null=True)  # 类型代码：SYN/INV/TRANS/DUP/...
+    son_type = models.CharField(max_length=100, blank=True, null=True)  # 类型代码：SYN/INV/TRANS/DUP/INS/DEL/HDR/...
     copygain = models.CharField(max_length=100, blank=True, null=True)  # 仅 DUP 类：copygain/copyloss
     sv_length = models.IntegerField(blank=True, null=True)  # 导入时算 ref_end-ref_start+1
 
     class Meta:
-        db_table = 'syri_sr'
+        db_table = 'syri'
         indexes = [
-            models.Index(fields=['genome_pair_id']),
-            models.Index(fields=['ref_genome_id', 'query_genome_id', 'ref_genome_chr', 'son_type']),
-            models.Index(fields=['query_genome_chr']),
-            models.Index(fields=['son_type']),
-        ]
-
-    def __str__(self):
-        return f"{self.ref_genome_chr}:{self.ref_start}-{self.ref_end}|{self.son_type}"
-
-
-class SyriSeq(models.Model):
-    """SyRI 序列级注释（SEQ）：插入/缺失/拷贝变化/高分化区/串联重复。
-
-    与 SyriSR 同形但数据类别不同（HDR/TDM 等长序列需截断防表膨胀）。
-    """
-    id = models.BigAutoField(primary_key=True)
-    genome_pair_id = models.IntegerField(blank=True, null=True)
-    ref_genome_id = models.IntegerField(default=0)
-    query_genome_id = models.IntegerField(default=0)
-    ref_genome_chr = models.CharField(max_length=100, blank=True, null=True)
-    ref_start = models.IntegerField()
-    ref_end = models.IntegerField()
-    ref_seq = models.TextField(blank=True, null=True)
-    alt_seq = models.TextField(blank=True, null=True)    # 插入序列可很长，导入时截断
-    query_genome_chr = models.CharField(max_length=100, blank=True, null=True)
-    query_start = models.IntegerField()
-    query_end = models.IntegerField()
-    event_id = models.CharField(max_length=100, blank=True, null=True)
-    parent_event = models.CharField(max_length=100, blank=True, null=True)
-    son_type = models.CharField(max_length=100, blank=True, null=True)  # INS/DEL/CPG/CPL/HDR/TDM
-    copygain = models.CharField(max_length=100, blank=True, null=True)
-    sv_length = models.IntegerField(blank=True, null=True)
-
-    class Meta:
-        db_table = 'syri_seq'
-        indexes = [
-            models.Index(fields=['genome_pair_id']),
             models.Index(fields=['ref_genome_id', 'query_genome_id', 'ref_genome_chr', 'son_type']),
             models.Index(fields=['query_genome_chr']),
             models.Index(fields=['son_type']),
@@ -915,10 +821,10 @@ class VariationFile(models.Model):
 class SnpStat(models.Model):
     """统计汇总表（页面展示用，永远 <10 万行）。
 
-    按 genome_pair 或 variation_set 汇总 SNP/Ins/Del/SV 计数 + 分 bin 密度。
+    按 syri 成对比较或 variation_set 汇总 SNP/Ins/Del/SV 计数 + 分 bin 密度。
     """
     id = models.BigAutoField(primary_key=True)
-    subject_type = models.CharField(max_length=20, blank=True, null=True)  # genome_pair / variation_set
+    subject_type = models.CharField(max_length=20, blank=True, null=True)  # syri / variation_set
     subject_id = models.BigIntegerField(blank=True, null=True)
     population_id = models.IntegerField(blank=True, null=True)  # 可选按群体分层
     chrom = models.CharField(max_length=50, blank=True, null=True)  # 染色体或 'all'

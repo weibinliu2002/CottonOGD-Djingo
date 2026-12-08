@@ -3,7 +3,7 @@
 rule publish:
     """发布各类型序列到后端数据目录。"""
     input:
-        validation=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
+        # validation.done 已通过下面的序列/最长产物间接依赖，不再重复声明。
         genome=lambda w: spath(w, "genome"),
         gff=os.path.join(RESULTS_DIR, "{species}", "sequences", "genes.fixed.gff"),
         gff_gz=os.path.join(RESULTS_DIR, "{species}", "sequences", "genes.fixed.gff.gz"),

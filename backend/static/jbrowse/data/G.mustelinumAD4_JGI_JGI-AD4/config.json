@@ -1,251 +1,201 @@
 {
-  "assemblies": [
-    {
-      "name": "G.mustelinumAD4_JGI_JGI-AD4",
-      "sequence": {
-        "type": "ReferenceSequenceTrack",
-        "trackId": "G.mustelinumAD4_JGI_JGI-AD4-ReferenceSequenceTrack",
-        "adapter": {
-          "type": "BgzipFastaAdapter",
-          "fastaLocation": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.genome.fa.gz",
-            "locationType": "UriLocation"
-          },
-          "faiLocation": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.genome.fa.gz.fai",
-            "locationType": "UriLocation"
-          },
-          "gziLocation": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.genome.fa.gz.gzi",
-            "locationType": "UriLocation"
-          }
-        }
-      }
-    },
-    {
-      "name": "G.mustelinumAD4_P0811704_HAU_v1",
-      "sequence": {
-        "type": "ReferenceSequenceTrack",
-        "trackId": "G.mustelinumAD4_P0811704_HAU_v1-ReferenceSequenceTrack",
-        "adapter": {
-          "type": "BgzipFastaAdapter",
-          "fastaLocation": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.genome.fa.gz",
-            "locationType": "UriLocation"
-          },
-          "faiLocation": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.genome.fa.gz.fai",
-            "locationType": "UriLocation"
-          },
-          "gziLocation": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1.genome.fa.gz.gzi",
-            "locationType": "UriLocation"
-          }
-        }
-      }
+ "assemblies": [
+  {
+   "name": "G.mustelinumAD4_JGI_JGI-AD4",
+   "sequence": {
+    "type": "ReferenceSequenceTrack",
+    "trackId": "G.mustelinumAD4_JGI_JGI-AD4-ReferenceSequenceTrack",
+    "adapter": {
+     "type": "BgzipFastaAdapter",
+     "fastaLocation": {
+      "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.genome.fa.gz",
+      "locationType": "UriLocation"
+     },
+     "faiLocation": {
+      "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.genome.fa.gz.fai",
+      "locationType": "UriLocation"
+     },
+     "gziLocation": {
+      "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.genome.fa.gz.gzi",
+      "locationType": "UriLocation"
+     }
     }
-  ],
-  "configuration": {},
-  "connections": [],
-  "defaultSession": {
-    "name": "G.mustelinumAD4_JGI_JGI-AD4",
-    "views": [
-      {
-        "id": "linearGenomeView",
-        "type": "LinearGenomeView",
-        "tracks": [
-          {
-            "type": "FeatureTrack",
-            "configuration": "GFF",
-            "displays": [
-              {
-                "type": "LinearBasicDisplay",
-                "configuration": "GFF-LinearBasicDisplay"
-              }
-            ]
-          },
-          {
-            "type": "FeatureTrack",
-            "configuration": "biological_process_annotation",
-            "displays": [
-              {
-                "type": "LinearBasicDisplay",
-                "configuration": "biological_process_annotation-LinearBasicDisplay"
-              }
-            ]
-          },
-          {
-            "type": "FeatureTrack",
-            "configuration": "cellular_component_annotation",
-            "displays": [
-              {
-                "type": "LinearBasicDisplay",
-                "configuration": "cellular_component_annotation-LinearBasicDisplay"
-              }
-            ]
-          },
-          {
-            "type": "FeatureTrack",
-            "configuration": "molecular_function_annotation",
-            "displays": [
-              {
-                "type": "LinearBasicDisplay",
-                "configuration": "molecular_function_annotation-LinearBasicDisplay"
-              }
-            ]
-          },
-          {
-            "type": "FeatureTrack",
-            "configuration": "kegg_annotation",
-            "displays": [
-              {
-                "type": "LinearBasicDisplay",
-                "configuration": "kegg_annotation-LinearBasicDisplay"
-              }
-            ]
-          }
-        ]
-      }
-    ]
-  },
-  "tracks": [
-    {
+   }
+  }
+ ],
+ "configuration": {},
+ "connections": [],
+ "defaultSession": {
+  "name": "G.mustelinumAD4_JGI_JGI-AD4",
+  "views": [
+   {
+    "id": "linearGenomeView",
+    "type": "LinearGenomeView",
+    "tracks": [
+     {
       "type": "FeatureTrack",
-      "trackId": "GFF",
-      "name": "G.mustelinumAD4_JGI_JGI-AD4",
-      "adapter": {
-        "type": "Gff3TabixAdapter",
-        "gffGzLocation": {
-          "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.gff.gz",
-          "locationType": "UriLocation"
-        },
-        "index": {
-          "location": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.gff.gz.tbi",
-            "locationType": "UriLocation"
-          },
-          "indexType": "TBI"
-        }
-      },
-      "assemblyNames": [
-        "G.mustelinumAD4_JGI_JGI-AD4"
-      ]
-    },
-    {
-      "type": "FeatureTrack",
-      "trackId": "biological_process_annotation",
-      "name": "GO: Biological Process",
-      "adapter": {
-        "type": "Gff3TabixAdapter",
-        "gffGzLocation": {
-          "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4_biological_process.sorted.gff.gz",
-          "locationType": "UriLocation"
-        },
-        "index": {
-          "location": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4_biological_process.sorted.gff.gz.tbi",
-            "locationType": "UriLocation"
-          },
-          "indexType": "TBI"
-        }
-      },
-      "assemblyNames": [
-        "G.mustelinumAD4_JGI_JGI-AD4"
-      ]
-    },
-    {
-      "type": "FeatureTrack",
-      "trackId": "cellular_component_annotation",
-      "name": "GO: Cellular Component",
-      "adapter": {
-        "type": "Gff3TabixAdapter",
-        "gffGzLocation": {
-          "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4_cellular_component.sorted.gff.gz",
-          "locationType": "UriLocation"
-        },
-        "index": {
-          "location": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4_cellular_component.sorted.gff.gz.tbi",
-            "locationType": "UriLocation"
-          },
-          "indexType": "TBI"
-        }
-      },
-      "assemblyNames": [
-        "G.mustelinumAD4_JGI_JGI-AD4"
-      ]
-    },
-    {
-      "type": "FeatureTrack",
-      "trackId": "molecular_function_annotation",
-      "name": "GO: Molecular Function",
-      "adapter": {
-        "type": "Gff3TabixAdapter",
-        "gffGzLocation": {
-          "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4_molecular_function.sorted.gff.gz",
-          "locationType": "UriLocation"
-        },
-        "index": {
-          "location": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4_molecular_function.sorted.gff.gz.tbi",
-            "locationType": "UriLocation"
-          },
-          "indexType": "TBI"
-        }
-      },
-      "assemblyNames": [
-        "G.mustelinumAD4_JGI_JGI-AD4"
-      ]
-    },
-    {
-      "type": "FeatureTrack",
-      "trackId": "kegg_annotation",
-      "name": "KEGG Annotation",
-      "adapter": {
-        "type": "Gff3TabixAdapter",
-        "gffGzLocation": {
-          "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4KO.sorted.gff.gz",
-          "locationType": "UriLocation"
-        },
-        "index": {
-          "location": {
-            "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4KO.sorted.gff.gz.tbi",
-            "locationType": "UriLocation"
-          },
-          "indexType": "TBI"
-        }
-      },
-      "assemblyNames": [
-        "G.mustelinumAD4_JGI_JGI-AD4"
-      ]
-    },
-    {
-      "type": "SyntenyTrack",
-      "trackId": "sv_G.mustelinumAD4_P0811704_HAU_v1_vs_G.mustelinumAD4_JGI_JGI-AD4",
-      "name": "SV G.mustelinumAD4_P0811704_HAU_v1 vs G.mustelinumAD4_JGI_JGI-AD4",
-      "assemblyNames": [
-        "G.mustelinumAD4_P0811704_HAU_v1",
-        "G.mustelinumAD4_JGI_JGI-AD4"
-      ],
-      "adapter": {
-        "type": "PAFAdapter",
-        "pafLocation": {
-          "uri": "/jbrowse/large/G.mustelinumAD4_P0811704_HAU_v1/G.mustelinumAD4_P0811704_HAU_v1_vs_G.mustelinumAD4_JGI_JGI-AD4.paf.gz",
-          "locationType": "UriLocation"
-        },
-        "queryAssembly": "G.mustelinumAD4_P0811704_HAU_v1",
-        "targetAssembly": "G.mustelinumAD4_JGI_JGI-AD4"
-      },
+      "configuration": "GFF",
       "displays": [
-        {
-          "type": "LinearSyntenyDisplay",
-          "configuration": {
-            "type": "LinearSyntenyDisplay",
-            "trackIds": [],
-            "middle": true
-          }
-        }
+       {
+        "type": "LinearBasicDisplay",
+        "configuration": "GFF-LinearBasicDisplay"
+       }
       ]
-    }
+     },
+     {
+      "type": "FeatureTrack",
+      "configuration": "biological_process_annotation",
+      "displays": [
+       {
+        "type": "LinearBasicDisplay",
+        "configuration": "biological_process_annotation-LinearBasicDisplay"
+       }
+      ]
+     },
+     {
+      "type": "FeatureTrack",
+      "configuration": "cellular_component_annotation",
+      "displays": [
+       {
+        "type": "LinearBasicDisplay",
+        "configuration": "cellular_component_annotation-LinearBasicDisplay"
+       }
+      ]
+     },
+     {
+      "type": "FeatureTrack",
+      "configuration": "molecular_function_annotation",
+      "displays": [
+       {
+        "type": "LinearBasicDisplay",
+        "configuration": "molecular_function_annotation-LinearBasicDisplay"
+       }
+      ]
+     },
+     {
+      "type": "FeatureTrack",
+      "configuration": "kegg_annotation",
+      "displays": [
+       {
+        "type": "LinearBasicDisplay",
+        "configuration": "kegg_annotation-LinearBasicDisplay"
+       }
+      ]
+     }
+    ]
+   }
   ]
+ },
+ "tracks": [
+  {
+   "type": "FeatureTrack",
+   "trackId": "GFF",
+   "name": "G.mustelinumAD4_JGI_JGI-AD4",
+   "adapter": {
+    "type": "Gff3TabixAdapter",
+    "gffGzLocation": {
+     "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.gff.gz",
+     "locationType": "UriLocation"
+    },
+    "index": {
+     "location": {
+      "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4.gff.gz.tbi",
+      "locationType": "UriLocation"
+     },
+     "indexType": "TBI"
+    }
+   },
+   "assemblyNames": [
+    "G.mustelinumAD4_JGI_JGI-AD4"
+   ]
+  },
+  {
+   "type": "FeatureTrack",
+   "trackId": "biological_process_annotation",
+   "name": "GO: Biological Process",
+   "adapter": {
+    "type": "Gff3TabixAdapter",
+    "gffGzLocation": {
+     "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4_biological_process.sorted.gff.gz",
+     "locationType": "UriLocation"
+    },
+    "index": {
+     "location": {
+      "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4_biological_process.sorted.gff.gz.tbi",
+      "locationType": "UriLocation"
+     },
+     "indexType": "TBI"
+    }
+   },
+   "assemblyNames": [
+    "G.mustelinumAD4_JGI_JGI-AD4"
+   ]
+  },
+  {
+   "type": "FeatureTrack",
+   "trackId": "cellular_component_annotation",
+   "name": "GO: Cellular Component",
+   "adapter": {
+    "type": "Gff3TabixAdapter",
+    "gffGzLocation": {
+     "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4_cellular_component.sorted.gff.gz",
+     "locationType": "UriLocation"
+    },
+    "index": {
+     "location": {
+      "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4_cellular_component.sorted.gff.gz.tbi",
+      "locationType": "UriLocation"
+     },
+     "indexType": "TBI"
+    }
+   },
+   "assemblyNames": [
+    "G.mustelinumAD4_JGI_JGI-AD4"
+   ]
+  },
+  {
+   "type": "FeatureTrack",
+   "trackId": "molecular_function_annotation",
+   "name": "GO: Molecular Function",
+   "adapter": {
+    "type": "Gff3TabixAdapter",
+    "gffGzLocation": {
+     "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4_molecular_function.sorted.gff.gz",
+     "locationType": "UriLocation"
+    },
+    "index": {
+     "location": {
+      "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4_molecular_function.sorted.gff.gz.tbi",
+      "locationType": "UriLocation"
+     },
+     "indexType": "TBI"
+    }
+   },
+   "assemblyNames": [
+    "G.mustelinumAD4_JGI_JGI-AD4"
+   ]
+  },
+  {
+   "type": "FeatureTrack",
+   "trackId": "kegg_annotation",
+   "name": "KEGG Annotation",
+   "adapter": {
+    "type": "Gff3TabixAdapter",
+    "gffGzLocation": {
+     "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4KO.sorted.gff.gz",
+     "locationType": "UriLocation"
+    },
+    "index": {
+     "location": {
+      "uri": "/jbrowse/large/G.mustelinumAD4_JGI_JGI-AD4/G.mustelinumAD4_JGI_JGI-AD4KO.sorted.gff.gz.tbi",
+      "locationType": "UriLocation"
+     },
+     "indexType": "TBI"
+    }
+   },
+   "assemblyNames": [
+    "G.mustelinumAD4_JGI_JGI-AD4"
+   ]
+  }
+ ]
 }

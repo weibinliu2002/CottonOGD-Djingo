@@ -21,6 +21,28 @@
           }
         }
       }
+    },
+    {
+      "name": "G.tomentosumAD3_HGSC_v1.1",
+      "sequence": {
+        "type": "ReferenceSequenceTrack",
+        "trackId": "G.tomentosumAD3_HGSC_v1.1-ReferenceSequenceTrack",
+        "adapter": {
+          "type": "BgzipFastaAdapter",
+          "fastaLocation": {
+            "uri": "/jbrowse/large/G.tomentosumAD3_HGSC_v1.1/G.tomentosumAD3_HGSC_v1.1.genome.fa.gz",
+            "locationType": "UriLocation"
+          },
+          "faiLocation": {
+            "uri": "/jbrowse/large/G.tomentosumAD3_HGSC_v1.1/G.tomentosumAD3_HGSC_v1.1.genome.fa.gz.fai",
+            "locationType": "UriLocation"
+          },
+          "gziLocation": {
+            "uri": "/jbrowse/large/G.tomentosumAD3_HGSC_v1.1/G.tomentosumAD3_HGSC_v1.1.genome.fa.gz.gzi",
+            "locationType": "UriLocation"
+          }
+        }
+      }
     }
   ],
   "configuration": {},
@@ -67,6 +89,62 @@
       },
       "assemblyNames": [
         "G.tomentosumAD3_HAU_v1"
+      ]
+    },
+    {
+      "type": "SyntenyTrack",
+      "trackId": "sv_G.tomentosumAD3_HAU_v1_vs_G.tomentosumAD3_HGSC_v1.1",
+      "name": "SV G.tomentosumAD3_HAU_v1 vs G.tomentosumAD3_HGSC_v1.1",
+      "assemblyNames": [
+        "G.tomentosumAD3_HAU_v1",
+        "G.tomentosumAD3_HGSC_v1.1"
+      ],
+      "adapter": {
+        "type": "PAFAdapter",
+        "pafLocation": {
+          "uri": "/jbrowse/large/G.tomentosumAD3_HAU_v1/G.tomentosumAD3_HAU_v1_vs_G.tomentosumAD3_HGSC_v1.1.paf.gz",
+          "locationType": "UriLocation"
+        },
+        "queryAssembly": "G.tomentosumAD3_HAU_v1",
+        "targetAssembly": "G.tomentosumAD3_HGSC_v1.1"
+      },
+      "displays": [
+        {
+          "type": "LinearSyntenyDisplay",
+          "configuration": {
+            "type": "LinearSyntenyDisplay",
+            "trackIds": [],
+            "middle": true
+          }
+        }
+      ]
+    },
+    {
+      "type": "SyntenyTrack",
+      "trackId": "sv_G.tomentosumAD3_HGSC_v1.1_vs_G.tomentosumAD3_HAU_v1",
+      "name": "SV G.tomentosumAD3_HGSC_v1.1 vs G.tomentosumAD3_HAU_v1",
+      "assemblyNames": [
+        "G.tomentosumAD3_HGSC_v1.1",
+        "G.tomentosumAD3_HAU_v1"
+      ],
+      "adapter": {
+        "type": "PAFAdapter",
+        "pafLocation": {
+          "uri": "/jbrowse/large/G.tomentosumAD3_HGSC_v1.1/G.tomentosumAD3_HGSC_v1.1_vs_G.tomentosumAD3_HAU_v1.paf.gz",
+          "locationType": "UriLocation"
+        },
+        "queryAssembly": "G.tomentosumAD3_HGSC_v1.1",
+        "targetAssembly": "G.tomentosumAD3_HAU_v1"
+      },
+      "displays": [
+        {
+          "type": "LinearSyntenyDisplay",
+          "configuration": {
+            "type": "LinearSyntenyDisplay",
+            "trackIds": [],
+            "middle": true
+          }
+        }
       ]
     }
   ]

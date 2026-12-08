@@ -1128,58 +1128,27 @@ const jbrowseTargetLoc = computed(() => {
   return defaultLocs[targetGenome.value] || ''
 })
 
-/** 基因组序列 adapter 字段（与站点已部署 config.json 保持一致，供 pairwise session 用） */
-function genomeSequenceAdapter(genome: string) {
-  const base = `/jbrowse/large/${encodeURIComponent(genome)}/${encodeURIComponent(genome)}`
-  return {
-    type: 'ReferenceSequenceTrack' as const,
-    trackId: `${genome}-ReferenceSequenceTrack`,
-    adapter: {
-      type: 'BgzipFastaAdapter',
-      fastaLocation: { uri: `${base}.genome.fa.gz`, locationType: 'UriLocation' },
-      faiLocation: { uri: `${base}.genome.fa.gz.fai`, locationType: 'UriLocation' },
-      gziLocation: { uri: `${base}.genome.fa.gz.gzi`, locationType: 'UriLocation' },
-    },
-  }
-}
-
-/** 构建 pairwise 共线性 JBrowse session（自包含，config=none + 内联 session + loc） */
+/**
+ * 构建 pairwise 共线性 JBrowse 入口。
+ *
+ * 旧写法用 ``config=none&session=spec-...`` 内联 session，但打包版
+ * SessionLoader 会丢弃 ``sessionAssemblies``，导致 Assembly 未注册、视图报错。
+ * 现统一改为调用后端动态 config 端点（含 assemblies + defaultSession）。
+ */
 function buildSyntenySession(
   source: string,
   target: string,
   loc: string,
 ): string {
-  const sourceAd = genomeSequenceAdapter(source)
-  const targetAd = genomeSequenceAdapter(target)
-  const session = {
-    sessionAssemblies: [sourceAd, targetAd],
-    tracks: [
-      {
-        type: 'SyntenyTrack',
-        trackId: 'synteny',
-        name: 'JCVI Synteny Anchors',
-        assemblyNames: [source, target],
-        adapter: {
-          type: 'MCScanSimpleAnchorsAdapter',
-          // 后端 synteny 文件路由：/synteny/<source_id_to_target_id>/work/<filename>
-          // 文件名要求源/目标 id 中的点替换为下划线，如 G_hirsutumAD1_TM-1_ZJU_v1_1T2T.G_hirsutumAD1_N206_CRI_v1.anchors.simple
-          uri: `/synteny/${source}_to_${target}/work/${source.replace(/\./g, '_')}.${target.replace(/\./g, '_')}.anchors.simple`,
-        },
-      },
-    ],
-    views: [
-      {
-        id: 'linearSyntenyView',
-        type: 'LinearSyntenyView',
-        assembly: [source, target],
-        tracks: ['synteny'],
-        autoDiagonalize: true,
-        encoding: { color: 'query' },
-      },
-    ],
-  }
-  const query = `?config=none&session=spec-${encodeURIComponent(JSON.stringify(session))}`
-  return `/assets/jbrowse/index.html${query}${loc ? `&loc=${encodeURIComponent(loc)}` : ''}`
+  const params = new URLSearchParams({
+    genomes: `${source},${target}`,
+    tracks: 'GFF',
+    compare: 'mcscan',
+  })
+  if (loc) params.set('loc', loc)
+  const config =
+    `/CottonOGD_api/api/v1/jbrowse/config/?${params.toString()}`
+  return `/assets/jbrowse/index.html?config=${encodeURIComponent(config)}`
 }
 
 /** 共线性页 JBrowse 单窗口 pairwise 共线性入口，带当前检索的 loc 定位 */

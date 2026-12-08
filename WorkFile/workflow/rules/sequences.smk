@@ -34,9 +34,11 @@ rule prepare_gff:
 
 
 rule extract_sequences:
-    """从 genome + 规范化 GFF 提取 7 类序列。"""
+    """从 genome + 规范化 GFF 提取 7 类序列。
+
+    validation.done 是 genes.fixed.gff 的上游（prepare_gff 已声明），
+    这里不再重复声明。"""
     input:
-        done=os.path.join(RESULTS_DIR, "{species}", "validated", "validation.done"),
         genome=lambda w: spath(w, "genome"),
         gff=os.path.join(RESULTS_DIR, "{species}", "sequences", "genes.fixed.gff"),
     output:

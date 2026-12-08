@@ -111,9 +111,9 @@ body（POST）；下表的「参数」是业务参数，认证头不在其中。
 
 | 方法 | 路径 | 认证 | 参数 |
 |---|---|---|---|
-| GET/POST | `variants/syri/pairs/` | 公开 | — |
-| GET/POST | `variants/syri/structural/` | 公开 | `pair_id`（或 `ref_genome_id`+`query_genome_id`）、`chrom`、`start`、`end`、`son_type`、`limit` |
-| GET/POST | `variants/syri/sequence/` | 公开 | 同上 |
+| GET/POST | `variants/syri/pairs/` | 公开 | —（返回 `{ref_genome_id, query_genome_id, count}` 组合列表） |
+| GET/POST | `variants/syri/structural/` | 公开 | `ref_genome_id`+`query_genome_id`（必填，缺一 `40001`）、`chrom`、`start`、`end`、`son_type`（可逗号分隔多值）、`limit` |
+| GET/POST | `variants/syri/sequence/` | 公开 | 同上（son_type 集合限定为 SEQ 类型） |
 | GET/POST | `variants/sets/` | 公开 | — |
 | GET/POST | `variants/region/` | 公开 | `set_id`、`chrom`、`start`、`end`、`svtype`、`limit` |
 | GET/POST | `variants/detail/` | 公开 | `id` |

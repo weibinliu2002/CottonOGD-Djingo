@@ -40,7 +40,7 @@ class ConfidenceTest(SimpleTestCase):
             'orthofinder': [{'gene_id': 'X1.1', 'og_code': 'OG1'}],
         }
         canonical = {'X1': 'X1', 'rawX1': 'X1', 'X1.1': 'X1'}
-        result = ev._combine('G1', evidence, canonical, 3)
+        result = ev._combine('G1', evidence, canonical, ev.METHODS)
         self.assertEqual(result['confidence'], 'high')
         self.assertEqual(len(result['candidates']), 1)
         cand = result['candidates'][0]
@@ -57,19 +57,19 @@ class ConfidenceTest(SimpleTestCase):
             'orthofinder': [{'gene_id': 'Y1'}],
         }
         canonical = {'X1': 'X1', 'Y1': 'Y1'}
-        result = ev._combine('G1', evidence, canonical, 3)
+        result = ev._combine('G1', evidence, canonical, ev.METHODS)
         self.assertEqual(result['confidence'], 'medium')
+        # Y1 无 liftover 支持，被硬性门槛排除
         self.assertEqual([c['gene_id'] for c in result['candidates']],
-                         ['X1', 'Y1'])
-        self.assertEqual(result['candidates'][1]['confidence'], 'low')
+                         ['X1'])
 
     def test_combine_single_source(self):
         result = ev._combine('G1', {'jcvi': [{'gene_id': 'X1'}]},
-                             {'X1': 'X1'}, 1)
+                             {'X1': 'X1'}, ('jcvi',))
         self.assertEqual(result['confidence'], 'low')
 
     def test_combine_empty(self):
-        result = ev._combine('G1', {}, {}, 3)
+        result = ev._combine('G1', {}, {}, ev.METHODS)
         self.assertEqual(result['status'], 'unmapped')
         self.assertEqual(result['confidence'], 'none')
 

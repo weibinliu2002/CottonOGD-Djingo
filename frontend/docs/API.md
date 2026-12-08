@@ -561,7 +561,8 @@ const MOCK_FLAGS = {
 > 新增 4 个前端页面：`/variome/sv`、`/variome/variant`、`/variome/genotype`、`/variome/gwas`，导航新增「变异组」下拉。
 >
 > **契约要点（实测偏差，已据此修正前端）**：
-> - 主键一律用 `int`：`syri/pairs/` 返回 `id` 而非 `key`；`variant/*` 用 `set_id` 而非 `dataset`；`gwas/*` 用性状 `code` 而非 `trait`。
+> - 主键一律用 `int`：`variant/*` 用 `set_id` 而非 `dataset`；`gwas/*` 用性状 `code` 而非 `trait`。
+> - `syri/pairs/` 返回已入库组合（`ref_genome_id`/`query_genome_id`/`count`），**无批次主键**（2026-12-08 后端四表合一为 `syri` 单表）。
 > - `syri/structural`、`syri/sequence` 行含 `ref_genome_chr / ref_start / ref_end / query_genome_chr / son_type / sv_length / event_id` 等字段；类型统计键为 `son_type`（非 `type`）。
 > - `variant/region/` 行含 `chrom / pos / end_pos / svtype / ref / alt / filter`；类型统计键为 `svtype`。
 > - `variant/genotype/` 返回 `{ samples:[...], records:[{chrom,pos,ref,alt,id?,genotypes:{sample:gt}}] }` —— 样本列表在**顶层**，而非每行 `genotypes` 字典。
@@ -573,19 +574,19 @@ const MOCK_FLAGS = {
 
 | 项 | 值 |
 | --- | --- |
-| URL | `/CottonOGD_api/syri/pairs/`、`/CottonOGD_api/syri/structural/`、`/CottonOGD_api/syri/sequence/` |
+| URL | `/CottonOGD_api/api/v1/variants/syri/pairs/`、`.../syri/structural/`、`.../syri/sequence/` |
 | 方法 | GET / POST / POST |
-| 说明 | pairs 取所有 pairwise 比对批次（`id` 为批次主键）；structural 按 `pair_id`+区间+类型查结构变异；sequence 查序列级结构变异注释 |
+| 说明 | pairs 取已入库的成对比较组合（`syri` 单表 GROUP BY 去重，无批次表）；structural 按 `ref_genome_id`+`query_genome_id`+区间+类型查结构变异；sequence 查序列级注释（SEQ 类型子集） |
 
-**`/syri/pairs/` 响应 data**：`SyriPair[]`（`id` / `ref_genome_id` / `query_genome_id` / `status` / `syri_version` / `created_at`）
+**`/syri/pairs/` 响应 data**：`SyriPair[]`（`ref_genome_id` / `query_genome_id` / `count`）
 
-**`/syri/structural/` 请求体**：`{ pair_id:number, ref_chr?, start?, end?, types?:string[], limit? }`
+**`/syri/structural/` 请求体**：`{ ref_genome_id:number, query_genome_id:number, chrom?, start?, end?, son_type?（可逗号分隔多值）, limit? }`
 
 **`/syri/structural/` 响应 data**（已验证）：
 ```json
-{ "pair_id": 1, "count": 5,
+{ "ref_genome_id": 67, "query_genome_id": 84, "count": 5,
   "type_stat": [{ "son_type": "DUP", "count": 43 }, { "son_type": "SYN", "count": 56 }],
-  "rows": [{ "id": 1, "genome_pair_id": 1, "ref_genome_id": 67, "query_genome_id": 84,
+  "rows": [{ "id": 1, "ref_genome_id": 67, "query_genome_id": 84,
              "ref_genome_chr": "Ghir_A01", "ref_start": 1, "ref_end": 5392,
              "query_genome_chr": "Ghjin_A01", "query_start": 119653645, "query_end": 119659034,
              "event_id": "DUP100", "parent_event": null, "son_type": "DUP", "copygain": "copygain", "sv_length": 5392 }] }

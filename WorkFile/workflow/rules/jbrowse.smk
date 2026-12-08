@@ -69,7 +69,7 @@ if _JB["enabled"]:
         rule jbrowse_tracks:
             """追加 GO/KEGG（及可选 TE）注释轨道。"""
             input:
-                publish=os.path.join(RESULTS_DIR, "{species}", "publish", "publish.done"),
+                # jbrowse.done 已依赖 publish.done，不再重复声明。
                 jbrowse=os.path.join(RESULTS_DIR, "{species}", "jbrowse", "jbrowse.done"),
                 tracks=_track_inputs,
                 protein_gffs=_protein_gff_inputs,

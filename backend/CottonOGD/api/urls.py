@@ -24,6 +24,7 @@ urlpatterns = [
     path('primer/', include('CottonOGD.api.primer.urls')),
     path('genome/', include('CottonOGD.api.genome.urls')),
     path('synteny/', include('CottonOGD.api.synteny.urls')),
+    path('jbrowse/', include('CottonOGD.api.jbrowse.urls')),
     path('variants/', include('CottonOGD.api.variants.urls')),
     path('gwas/', include('CottonOGD.api.gwas.urls')),
     path('ppi/', include('CottonOGD.api.ppi.urls')),

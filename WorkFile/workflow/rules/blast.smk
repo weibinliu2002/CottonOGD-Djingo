@@ -4,10 +4,8 @@ if module_enabled("blast"):
     rule build_blast_db:
         """为 BLAST 建四类库。"""
         input:
+            # publish.done 已经依赖 pro/cds/mrna_longest，无需重复声明。
             publish=os.path.join(RESULTS_DIR, "{species}", "publish", "publish.done"),
-            pro_longest=os.path.join(RESULTS_DIR, "{species}", "longest", "pro_longest.fasta"),
-            cds_longest=os.path.join(RESULTS_DIR, "{species}", "longest", "cds_longest.fasta"),
-            mrna_longest=os.path.join(RESULTS_DIR, "{species}", "longest", "mrna_longest.fasta"),
         output:
             done=os.path.join(RESULTS_DIR, "{species}", "blast", "blast.done"),
         params:

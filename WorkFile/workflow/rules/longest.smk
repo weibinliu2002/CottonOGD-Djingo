@@ -12,7 +12,6 @@ _LONGEST_TOOL = TOOLS["longest_protein_by_gene"]
 rule longest_protein:
     input:
         fa=os.path.join(RESULTS_DIR, "{species}", "sequences", "pro.fa"),
-        gff=os.path.join(RESULTS_DIR, "{species}", "sequences", "genes.fixed.gff"),
     output:
         fasta=os.path.join(RESULTS_DIR, "{species}", "longest", "pro_longest.fasta"),
         unmapped_tsv=os.path.join(RESULTS_DIR, "{species}", "longest", "pro_longest.unmapped.tsv"),
@@ -22,6 +21,8 @@ rule longest_protein:
         python=PYTHON,
         script=os.path.join(BASE_DIR, "workflow", "scripts", "longest", "run_longest.py"),
         tool=_LONGEST_TOOL,
+        # genes.fixed.gff 是 fa 的上游（extract_sequences 已声明），只作为路径参数。
+        gff=os.path.join(RESULTS_DIR, "{species}", "sequences", "genes.fixed.gff"),
         min_rate=config["longest"]["min_mapping_rate"],
     threads: 1
     resources:
@@ -32,7 +33,7 @@ rule longest_protein:
         mkdir -p "$(dirname {output.fasta})"
         {params.python} {params.script} \
             --input {input.fa} \
-            --gff {input.gff} \
+            --gff {params.gff} \
             --out {output.fasta} \
             --unmapped-tsv {output.unmapped_tsv} \
             --unmapped-fasta {output.unmapped_fa} \
@@ -45,7 +46,6 @@ rule longest_protein:
 rule longest_cds:
     input:
         fa=os.path.join(RESULTS_DIR, "{species}", "sequences", "cds.fa"),
-        gff=os.path.join(RESULTS_DIR, "{species}", "sequences", "genes.fixed.gff"),
     output:
         fasta=os.path.join(RESULTS_DIR, "{species}", "longest", "cds_longest.fasta"),
         unmapped_tsv=os.path.join(RESULTS_DIR, "{species}", "longest", "cds_longest.unmapped.tsv"),
@@ -55,6 +55,8 @@ rule longest_cds:
         python=PYTHON,
         script=os.path.join(BASE_DIR, "workflow", "scripts", "longest", "run_longest.py"),
         tool=_LONGEST_TOOL,
+        # genes.fixed.gff 是 fa 的上游（extract_sequences 已声明），只作为路径参数。
+        gff=os.path.join(RESULTS_DIR, "{species}", "sequences", "genes.fixed.gff"),
     threads: 1
     resources:
         mem_mb=resource("default", "mem_mb") or 2000
@@ -63,7 +65,7 @@ rule longest_cds:
         set -euo pipefail
         mkdir -p "$(dirname {output.fasta})"
         {params.python} {params.script} \
-            --input {input.fa} --gff {input.gff} --out {output.fasta} \
+            --input {input.fa} --gff {params.gff} --out {output.fasta} \
             --unmapped-tsv {output.unmapped_tsv} \
             --unmapped-fasta {output.unmapped_fa} \
             --stats {output.stats} --tool {params.tool}
@@ -73,7 +75,6 @@ rule longest_cds:
 rule longest_mrna:
     input:
         fa=os.path.join(RESULTS_DIR, "{species}", "sequences", "mrna.fa"),
-        gff=os.path.join(RESULTS_DIR, "{species}", "sequences", "genes.fixed.gff"),
     output:
         fasta=os.path.join(RESULTS_DIR, "{species}", "longest", "mrna_longest.fasta"),
         unmapped_tsv=os.path.join(RESULTS_DIR, "{species}", "longest", "mrna_longest.unmapped.tsv"),
@@ -83,6 +84,8 @@ rule longest_mrna:
         python=PYTHON,
         script=os.path.join(BASE_DIR, "workflow", "scripts", "longest", "run_longest.py"),
         tool=_LONGEST_TOOL,
+        # genes.fixed.gff 是 fa 的上游（extract_sequences 已声明），只作为路径参数。
+        gff=os.path.join(RESULTS_DIR, "{species}", "sequences", "genes.fixed.gff"),
     threads: 1
     resources:
         mem_mb=resource("default", "mem_mb") or 2000
@@ -91,7 +94,7 @@ rule longest_mrna:
         set -euo pipefail
         mkdir -p "$(dirname {output.fasta})"
         {params.python} {params.script} \
-            --input {input.fa} --gff {input.gff} --out {output.fasta} \
+            --input {input.fa} --gff {params.gff} --out {output.fasta} \
             --unmapped-tsv {output.unmapped_tsv} \
             --unmapped-fasta {output.unmapped_fa} \
             --stats {output.stats} --tool {params.tool}

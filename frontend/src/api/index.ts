@@ -992,9 +992,8 @@ export async function getExpressionEfpImage(payload: {
 
 // ==================== 十三、AI 对话 ====================
 
-/** AI 对话响应 */
+/** AI 对话响应（经 http.js 解包信封后的业务数据；后端 ok() 不含 success 字段） */
 export interface AiChatResult {
-  success: boolean
   answer?: string
   tool_calls?: Array<{ name: string; arguments?: string; elapsed_ms?: number }>
   history_turns?: number
@@ -1002,16 +1001,16 @@ export interface AiChatResult {
   [key: string]: unknown
 }
 
-/** AI 对话；LLM 较慢，超时给 120s */
+/** AI 对话；LLM 较慢，超时给 120s。注意：http.js 已自动解包信封，res 即业务数据 */
 export async function postAiChat(payload: {
   message: string
   clear_history?: boolean
 }): Promise<ApiResult<AiChatResult>> {
   try {
     const res = await httpInstance.post('/CottonOGD_api/api/v1/ai/chat/', payload, { timeout: 120_000 })
-    return ok((res ?? {}) as unknown as unknown as AiChatResult)
+    return ok((res ?? {}) as unknown as AiChatResult)
   } catch (e) {
-    return fail<AiChatResult>(toMessage(e), { success: false })
+    return fail<AiChatResult>(toMessage(e), {})
   }
 }
 
@@ -1923,38 +1922,36 @@ export async function getStringPpiNetwork(payload: {
 
 // ---------- A 域：SyRI 结构变异 ----------
 
-/** SyRI pairwise 批次 — 后端返回 {id, ref_genome_id, query_genome_id, status, syri_version, created_at} */
+/** SyRI 已入库的成对比较组合 — 后端返回 {ref_genome_id, query_genome_id, count} */
 export interface SyriPair {
-  id: number
   ref_genome_id: number
   query_genome_id: number
-  status: string
-  syri_version: string
-  created_at: string
+  count: number
 }
 
-/** SyRI 结构变异条目 — 后端返回 {id, genome_pair_id, ref_genome_id, query_genome_id,
- *  ref_genome_chr, ref_start, ref_end, query_genome_chr, query_start, query_end,
- *  event_id, parent_event, son_type, copygain, sv_length} */
+/** SyRI 变异条目 — 后端返回 {id, ref_genome_id, query_genome_id,
+ *  ref_genome_chr, ref_start, ref_end, ref_seq, alt_seq, query_genome_chr,
+ *  query_start, query_end, event_id, parent_event, son_type, copygain, sv_length} */
 export interface SyriStructural {
   id: number
-  genome_pair_id: number
   ref_genome_id: number
   query_genome_id: number
   ref_genome_chr: string
   ref_start: number
   ref_end: number
+  ref_seq: string | null
+  alt_seq: string | null
   query_genome_chr: string
   query_start: number
   query_end: number
-  event_id: string
+  event_id: string | null
   parent_event: string | null
   son_type: string
-  copygain: number | null
+  copygain: string | null
   sv_length: number
 }
 
-/** SyRI 序列级注释条目（复用后端 structural 的行格式） */
+/** SyRI 序列级注释条目（复用后端 sequence 的行格式） */
 export interface SyriSequence {
   id: number
   ref_genome_chr: string
@@ -1974,7 +1971,28 @@ export interface TypeStat {
   count: number
 }
 
-/** 获取所有 SyRI pairwise 比对批次 */
+/** SyRI 查询请求体（单表，按 (ref_genome_id, query_genome_id) 定位） */
+export interface SyriQueryPayload {
+  ref_genome_id: number
+  query_genome_id: number
+  chrom?: string
+  start?: number
+  end?: number
+  /** 可为单个类型或逗号分隔的多个类型，如 "SYN,INV" */
+  son_type?: string
+  limit?: number
+}
+
+/** SyRI 查询响应 — {ref_genome_id, query_genome_id, count, type_stat, rows} */
+export interface SyriQueryResult<T> {
+  ref_genome_id: number
+  query_genome_id: number
+  count: number
+  type_stat: TypeStat[]
+  rows: T[]
+}
+
+/** 获取所有 SyRI 已入库的成对比较组合 */
 export async function getSyriPairs(): Promise<ApiResult<SyriPair[]>> {
   try {
     const res = await httpInstance.get('/CottonOGD_api/api/v1/variants/syri/pairs/') as unknown as
@@ -1987,40 +2005,37 @@ export async function getSyriPairs(): Promise<ApiResult<SyriPair[]>> {
   }
 }
 
-/** 按区间 + 类型查询结构变异 — 后端需 pair_id(int) */
-export async function getSyriStructural(payload: {
-  pair_id: number
-  ref_chr?: string
-  start?: number
-  end?: number
-  types?: string[]
-  limit?: number
-}): Promise<ApiResult<{ pair_id: number; count: number; type_stat: TypeStat[]; rows: SyriStructural[] }>> {
+/** 按区间 + 类型查询结构变异 */
+export async function getSyriStructural(payload: SyriQueryPayload): Promise<ApiResult<SyriQueryResult<SyriStructural>>> {
+  const empty: SyriQueryResult<SyriStructural> = {
+    ref_genome_id: payload.ref_genome_id,
+    query_genome_id: payload.query_genome_id,
+    count: 0,
+    type_stat: [],
+    rows: [],
+  }
   try {
     const res = await httpInstance.post('/CottonOGD_api/api/v1/variants/syri/structural/', payload)
-    return ok(res as unknown as { pair_id: number; count: number; type_stat: TypeStat[]; rows: SyriStructural[] })
+    return ok(res as unknown as SyriQueryResult<SyriStructural>)
   } catch (e) {
-    return fail<{ pair_id: number; count: number; type_stat: TypeStat[]; rows: SyriStructural[] }>(
-      toMessage(e),
-      { pair_id: 0, count: 0, type_stat: [], rows: [] },
-    )
+    return fail<SyriQueryResult<SyriStructural>>(toMessage(e), empty)
   }
 }
 
 /** 查询序列级结构变异注释 */
-export async function getSyriSequence(payload: {
-  pair_id: number
-  ref_chr?: string
-  start?: number
-  end?: number
-  types?: string[]
-  limit?: number
-}): Promise<ApiResult<{ pair_id: number; count: number; rows: SyriSequence[] }>> {
+export async function getSyriSequence(payload: SyriQueryPayload): Promise<ApiResult<SyriQueryResult<SyriSequence>>> {
+  const empty: SyriQueryResult<SyriSequence> = {
+    ref_genome_id: payload.ref_genome_id,
+    query_genome_id: payload.query_genome_id,
+    count: 0,
+    type_stat: [],
+    rows: [],
+  }
   try {
     const res = await httpInstance.post('/CottonOGD_api/api/v1/variants/syri/sequence/', payload)
-    return ok(res as unknown as { pair_id: number; count: number; rows: SyriSequence[] })
+    return ok(res as unknown as SyriQueryResult<SyriSequence>)
   } catch (e) {
-    return fail<{ pair_id: number; count: number; rows: SyriSequence[] }>(toMessage(e), { pair_id: 0, count: 0, rows: [] })
+    return fail<SyriQueryResult<SyriSequence>>(toMessage(e), empty)
   }
 }
 
