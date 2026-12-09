@@ -94,7 +94,7 @@ modules:
     eggnog: true
     eggnog_threads: 16
     eggnog_offline: false
-    eggnog_kegg_orgs: ["all"]
+    eggnog_kegg_orgs: ["gra", "ghi", "gab"]
     itak: true
     itak_threads: 8
     # UniProt BLASTP and InterProScan both run per-genome here (like ITAK and

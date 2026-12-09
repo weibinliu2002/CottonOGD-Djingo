@@ -17,13 +17,29 @@ mkdir -p "$OUTDIR" "$TEMP_DIR"
 MAPPER_DIR="$(cd "$(dirname "$MAPPER")" && pwd)"
 export PYTHONPATH="${MAPPER_DIR}${PYTHONPATH:+:$PYTHONPATH}"
 
+# Sanitise the protein FASTA. Translation of CDS with internal stop codons
+# leaves '.' in the sequences; DIAMOND (the aligner used below) rejects any
+# non-letter character and aborts with
+#   "Invalid character (.) in sequence"
+# which kills the whole eggNOG-mapper run. Replace '.', '*' and '-' with 'X'
+# (unknown residue) - same treatment as the InterProScan runner. The cleaned
+# copy is written to the temp dir so the original longest/pro_longest.fasta
+# stays untouched for other consumers.
+SANITISED="${TEMP_DIR}/${PREFIX}.sanitized.fasta"
+if [ ! -s "$SANITISED" ]; then
+    tr '.*-' 'XXX' < "$PROTEINS" > "$SANITISED.tmp"
+    mv -f "$SANITISED.tmp" "$SANITISED"
+fi
+
 "$PYTHON_BIN" "$MAPPER" \
     --cpu "$THREADS" --mp_start_method forkserver \
     --data_dir "$DATA_DIR" --temp_dir "$TEMP_DIR" --override \
     --evalue 0.001 --score 60 --pident 40 --query_cover 20 --subject_cover 20 \
     --tax_scope auto --target_orthologs all --go_evidence non-electronic \
     --pfam_realign realign --report_orthologs --decorate_gff yes \
-    -m mmseqs --output_dir "$OUTDIR" -i "$PROTEINS" -o "$PREFIX" --itype proteins
+    -m diamond --output_dir "$OUTDIR" -i "$SANITISED" -o "$PREFIX" --itype proteins
+
+rm -rf "$TEMP_DIR"/*
 
 for suffix in emapper.annotations emapper.hits emapper.seed_orthologs; do
     if [ ! -s "$OUTDIR/${PREFIX}.${suffix}" ]; then

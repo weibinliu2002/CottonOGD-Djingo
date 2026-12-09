@@ -34,7 +34,7 @@
         }
     },
     "trim": {
-        "enabled": false,
+        "enabled": true,
         "default": "trimal",
         "trimal": {
             "program_type": "trim",
@@ -53,7 +53,7 @@
         "default": "iqtree3",
         "iqtree3": {
             "program_type": "tree",
-            "cmd_line": "iqtree3 -s INPUT --prefix PATH/IDENTIFIER -T METHODTHREAD -m MFP -B 1000 -bnni -quiet",
+            "cmd_line": "iqtree3 -s INPUT --prefix PATH/IDENTIFIER -nt AUTO -bb 1000 -bnni -cmax 30 -quiet",
             "output_filename": "PATH/IDENTIFIER.treefile"
         },
         "fasttree": {

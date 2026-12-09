@@ -21,6 +21,72 @@
           }
         }
       }
+    },
+    {
+      "name": "G.hirsutumAD1_TM-1_HAU_v1.1",
+      "sequence": {
+        "type": "ReferenceSequenceTrack",
+        "trackId": "G.hirsutumAD1_TM-1_HAU_v1.1-ReferenceSequenceTrack",
+        "adapter": {
+          "type": "BgzipFastaAdapter",
+          "fastaLocation": {
+            "uri": "/jbrowse/large/G.hirsutumAD1_TM-1_HAU_v1.1/G.hirsutumAD1_TM-1_HAU_v1.1.genome.fa.gz",
+            "locationType": "UriLocation"
+          },
+          "faiLocation": {
+            "uri": "/jbrowse/large/G.hirsutumAD1_TM-1_HAU_v1.1/G.hirsutumAD1_TM-1_HAU_v1.1.genome.fa.gz.fai",
+            "locationType": "UriLocation"
+          },
+          "gziLocation": {
+            "uri": "/jbrowse/large/G.hirsutumAD1_TM-1_HAU_v1.1/G.hirsutumAD1_TM-1_HAU_v1.1.genome.fa.gz.gzi",
+            "locationType": "UriLocation"
+          }
+        }
+      }
+    },
+    {
+      "name": "G.hirsutumAD1_TM-1_ZJU_v1.1T2T",
+      "sequence": {
+        "type": "ReferenceSequenceTrack",
+        "trackId": "G.hirsutumAD1_TM-1_ZJU_v1.1T2T-ReferenceSequenceTrack",
+        "adapter": {
+          "type": "BgzipFastaAdapter",
+          "fastaLocation": {
+            "uri": "/jbrowse/large/G.hirsutumAD1_TM-1_ZJU_v1.1T2T/G.hirsutumAD1_TM-1_ZJU_v1.1T2T.genome.fa.gz",
+            "locationType": "UriLocation"
+          },
+          "faiLocation": {
+            "uri": "/jbrowse/large/G.hirsutumAD1_TM-1_ZJU_v1.1T2T/G.hirsutumAD1_TM-1_ZJU_v1.1T2T.genome.fa.gz.fai",
+            "locationType": "UriLocation"
+          },
+          "gziLocation": {
+            "uri": "/jbrowse/large/G.hirsutumAD1_TM-1_ZJU_v1.1T2T/G.hirsutumAD1_TM-1_ZJU_v1.1T2T.genome.fa.gz.gzi",
+            "locationType": "UriLocation"
+          }
+        }
+      }
+    },
+    {
+      "name": "G.hirsutumAD1_Jin668_HAU_v1T2T",
+      "sequence": {
+        "type": "ReferenceSequenceTrack",
+        "trackId": "G.hirsutumAD1_Jin668_HAU_v1T2T-ReferenceSequenceTrack",
+        "adapter": {
+          "type": "BgzipFastaAdapter",
+          "fastaLocation": {
+            "uri": "/jbrowse/large/G.hirsutumAD1_Jin668_HAU_v1T2T/G.hirsutumAD1_Jin668_HAU_v1T2T.genome.fa.gz",
+            "locationType": "UriLocation"
+          },
+          "faiLocation": {
+            "uri": "/jbrowse/large/G.hirsutumAD1_Jin668_HAU_v1T2T/G.hirsutumAD1_Jin668_HAU_v1T2T.genome.fa.gz.fai",
+            "locationType": "UriLocation"
+          },
+          "gziLocation": {
+            "uri": "/jbrowse/large/G.hirsutumAD1_Jin668_HAU_v1T2T/G.hirsutumAD1_Jin668_HAU_v1T2T.genome.fa.gz.gzi",
+            "locationType": "UriLocation"
+          }
+        }
+      }
     }
   ],
   "configuration": {},
@@ -195,6 +261,90 @@
       },
       "assemblyNames": [
         "G.hirsutumAD1_N248_CRI_v1"
+      ]
+    },
+    {
+      "type": "SyntenyTrack",
+      "trackId": "sv_G.hirsutumAD1_TM-1_HAU_v1.1_vs_G.hirsutumAD1_N248_CRI_v1",
+      "name": "SV G.hirsutumAD1_TM-1_HAU_v1.1 vs G.hirsutumAD1_N248_CRI_v1",
+      "assemblyNames": [
+        "G.hirsutumAD1_TM-1_HAU_v1.1",
+        "G.hirsutumAD1_N248_CRI_v1"
+      ],
+      "adapter": {
+        "type": "PAFAdapter",
+        "pafLocation": {
+          "uri": "/jbrowse/large/G.hirsutumAD1_TM-1_HAU_v1.1/G.hirsutumAD1_TM-1_HAU_v1.1_vs_G.hirsutumAD1_N248_CRI_v1.paf.gz",
+          "locationType": "UriLocation"
+        },
+        "queryAssembly": "G.hirsutumAD1_TM-1_HAU_v1.1",
+        "targetAssembly": "G.hirsutumAD1_N248_CRI_v1"
+      },
+      "displays": [
+        {
+          "type": "LinearSyntenyDisplay",
+          "configuration": {
+            "type": "LinearSyntenyDisplay",
+            "trackIds": [],
+            "middle": true
+          }
+        }
+      ]
+    },
+    {
+      "type": "SyntenyTrack",
+      "trackId": "sv_G.hirsutumAD1_TM-1_ZJU_v1.1T2T_vs_G.hirsutumAD1_N248_CRI_v1",
+      "name": "SV G.hirsutumAD1_TM-1_ZJU_v1.1T2T vs G.hirsutumAD1_N248_CRI_v1",
+      "assemblyNames": [
+        "G.hirsutumAD1_TM-1_ZJU_v1.1T2T",
+        "G.hirsutumAD1_N248_CRI_v1"
+      ],
+      "adapter": {
+        "type": "PAFAdapter",
+        "pafLocation": {
+          "uri": "/jbrowse/large/G.hirsutumAD1_TM-1_ZJU_v1.1T2T/G.hirsutumAD1_TM-1_ZJU_v1.1T2T_vs_G.hirsutumAD1_N248_CRI_v1.paf.gz",
+          "locationType": "UriLocation"
+        },
+        "queryAssembly": "G.hirsutumAD1_TM-1_ZJU_v1.1T2T",
+        "targetAssembly": "G.hirsutumAD1_N248_CRI_v1"
+      },
+      "displays": [
+        {
+          "type": "LinearSyntenyDisplay",
+          "configuration": {
+            "type": "LinearSyntenyDisplay",
+            "trackIds": [],
+            "middle": true
+          }
+        }
+      ]
+    },
+    {
+      "type": "SyntenyTrack",
+      "trackId": "sv_G.hirsutumAD1_Jin668_HAU_v1T2T_vs_G.hirsutumAD1_N248_CRI_v1",
+      "name": "SV G.hirsutumAD1_Jin668_HAU_v1T2T vs G.hirsutumAD1_N248_CRI_v1",
+      "assemblyNames": [
+        "G.hirsutumAD1_Jin668_HAU_v1T2T",
+        "G.hirsutumAD1_N248_CRI_v1"
+      ],
+      "adapter": {
+        "type": "PAFAdapter",
+        "pafLocation": {
+          "uri": "/jbrowse/large/G.hirsutumAD1_Jin668_HAU_v1T2T/G.hirsutumAD1_Jin668_HAU_v1T2T_vs_G.hirsutumAD1_N248_CRI_v1.paf.gz",
+          "locationType": "UriLocation"
+        },
+        "queryAssembly": "G.hirsutumAD1_Jin668_HAU_v1T2T",
+        "targetAssembly": "G.hirsutumAD1_N248_CRI_v1"
+      },
+      "displays": [
+        {
+          "type": "LinearSyntenyDisplay",
+          "configuration": {
+            "type": "LinearSyntenyDisplay",
+            "trackIds": [],
+            "middle": true
+          }
+        }
       ]
     }
   ]

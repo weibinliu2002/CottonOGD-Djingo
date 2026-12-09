@@ -13,6 +13,22 @@ copies in place; put workflow-specific changes in the wrapper instead.
   Zhongyi Hua (njbxhzy@hotmail.com).
 - Upstream commit: unknown (the file is not tracked by this repository).
 
+## egg.py
+
+- Local origin: `/data/wbliu/data/CottonOGD/eggnog_annoation/egg.py`
+  (read-only copy owned by `wbliu`; this copy is the corrected version)
+- sha256 of the production original:
+  `c4e5a6da8230f801acc7150499a8288c0fcb454d72a31834b494c21a1272d612`
+  (the original does not parse as Python); corrected copy:
+  `54e298698d59b3125b68c7357ab166de44d0a18fa34603bdde304f3d5b010c09`
+- Differences from the original: fixed the `SyntaxError` in `check_column`
+  (`if ... : and ...`), made column detection EOF-safe with an explicit error,
+  and guarded missing GO root terms (root ID is now always filtered).
+- The script parses GO directly from `go-basic.obo` with `pronto` and applies
+  the five structural roots (`GO:0042221`, `GO:0003006`, `GO:0003008`,
+  `GO:0050877`, `GO:0050878`) plus the name blacklist, and whitelists KEGG maps
+  by the `--orgs` reference species (`ghi`, `gra`, `gab`, optional `ath`).
+
 ## parse_go_obofile.py
 
 - Local origin: `Script/CottonOGD/eggnog_annoation/eggnog/parse_go_obofile.py`

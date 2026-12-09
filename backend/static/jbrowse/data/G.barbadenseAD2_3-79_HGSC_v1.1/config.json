@@ -21,6 +21,94 @@
           }
         }
       }
+    },
+    {
+      "name": "G.barbadenseAD2_3-79_HAU_v2.0_a1",
+      "sequence": {
+        "type": "ReferenceSequenceTrack",
+        "trackId": "G.barbadenseAD2_3-79_HAU_v2.0_a1-ReferenceSequenceTrack",
+        "adapter": {
+          "type": "BgzipFastaAdapter",
+          "fastaLocation": {
+            "uri": "/jbrowse/large/G.barbadenseAD2_3-79_HAU_v2.0_a1/G.barbadenseAD2_3-79_HAU_v2.0_a1.genome.fa.gz",
+            "locationType": "UriLocation"
+          },
+          "faiLocation": {
+            "uri": "/jbrowse/large/G.barbadenseAD2_3-79_HAU_v2.0_a1/G.barbadenseAD2_3-79_HAU_v2.0_a1.genome.fa.gz.fai",
+            "locationType": "UriLocation"
+          },
+          "gziLocation": {
+            "uri": "/jbrowse/large/G.barbadenseAD2_3-79_HAU_v2.0_a1/G.barbadenseAD2_3-79_HAU_v2.0_a1.genome.fa.gz.gzi",
+            "locationType": "UriLocation"
+          }
+        }
+      }
+    },
+    {
+      "name": "G.barbadenseAD2_GB0249_HAU_GB249HAU_v1",
+      "sequence": {
+        "type": "ReferenceSequenceTrack",
+        "trackId": "G.barbadenseAD2_GB0249_HAU_GB249HAU_v1-ReferenceSequenceTrack",
+        "adapter": {
+          "type": "BgzipFastaAdapter",
+          "fastaLocation": {
+            "uri": "/jbrowse/large/G.barbadenseAD2_GB0249_HAU_GB249HAU_v1/G.barbadenseAD2_GB0249_HAU_GB249HAU_v1.genome.fa.gz",
+            "locationType": "UriLocation"
+          },
+          "faiLocation": {
+            "uri": "/jbrowse/large/G.barbadenseAD2_GB0249_HAU_GB249HAU_v1/G.barbadenseAD2_GB0249_HAU_GB249HAU_v1.genome.fa.gz.fai",
+            "locationType": "UriLocation"
+          },
+          "gziLocation": {
+            "uri": "/jbrowse/large/G.barbadenseAD2_GB0249_HAU_GB249HAU_v1/G.barbadenseAD2_GB0249_HAU_GB249HAU_v1.genome.fa.gz.gzi",
+            "locationType": "UriLocation"
+          }
+        }
+      }
+    },
+    {
+      "name": "G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1",
+      "sequence": {
+        "type": "ReferenceSequenceTrack",
+        "trackId": "G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1-ReferenceSequenceTrack",
+        "adapter": {
+          "type": "BgzipFastaAdapter",
+          "fastaLocation": {
+            "uri": "/jbrowse/large/G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1/G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1.genome.fa.gz",
+            "locationType": "UriLocation"
+          },
+          "faiLocation": {
+            "uri": "/jbrowse/large/G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1/G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1.genome.fa.gz.fai",
+            "locationType": "UriLocation"
+          },
+          "gziLocation": {
+            "uri": "/jbrowse/large/G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1/G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1.genome.fa.gz.gzi",
+            "locationType": "UriLocation"
+          }
+        }
+      }
+    },
+    {
+      "name": "G.barbadenseAD2_Pima90_HBAU_v1",
+      "sequence": {
+        "type": "ReferenceSequenceTrack",
+        "trackId": "G.barbadenseAD2_Pima90_HBAU_v1-ReferenceSequenceTrack",
+        "adapter": {
+          "type": "BgzipFastaAdapter",
+          "fastaLocation": {
+            "uri": "/jbrowse/large/G.barbadenseAD2_Pima90_HBAU_v1/G.barbadenseAD2_Pima90_HBAU_v1.genome.fa.gz",
+            "locationType": "UriLocation"
+          },
+          "faiLocation": {
+            "uri": "/jbrowse/large/G.barbadenseAD2_Pima90_HBAU_v1/G.barbadenseAD2_Pima90_HBAU_v1.genome.fa.gz.fai",
+            "locationType": "UriLocation"
+          },
+          "gziLocation": {
+            "uri": "/jbrowse/large/G.barbadenseAD2_Pima90_HBAU_v1/G.barbadenseAD2_Pima90_HBAU_v1.genome.fa.gz.gzi",
+            "locationType": "UriLocation"
+          }
+        }
+      }
     }
   ],
   "configuration": {},
@@ -195,6 +283,118 @@
       },
       "assemblyNames": [
         "G.barbadenseAD2_3-79_HGSC_v1.1"
+      ]
+    },
+    {
+      "type": "SyntenyTrack",
+      "trackId": "sv_G.barbadenseAD2_3-79_HAU_v2.0_a1_vs_G.barbadenseAD2_3-79_HGSC_v1.1",
+      "name": "SV G.barbadenseAD2_3-79_HAU_v2.0_a1 vs G.barbadenseAD2_3-79_HGSC_v1.1",
+      "assemblyNames": [
+        "G.barbadenseAD2_3-79_HAU_v2.0_a1",
+        "G.barbadenseAD2_3-79_HGSC_v1.1"
+      ],
+      "adapter": {
+        "type": "PAFAdapter",
+        "pafLocation": {
+          "uri": "/jbrowse/large/G.barbadenseAD2_3-79_HAU_v2.0_a1/G.barbadenseAD2_3-79_HAU_v2.0_a1_vs_G.barbadenseAD2_3-79_HGSC_v1.1.paf.gz",
+          "locationType": "UriLocation"
+        },
+        "queryAssembly": "G.barbadenseAD2_3-79_HAU_v2.0_a1",
+        "targetAssembly": "G.barbadenseAD2_3-79_HGSC_v1.1"
+      },
+      "displays": [
+        {
+          "type": "LinearSyntenyDisplay",
+          "configuration": {
+            "type": "LinearSyntenyDisplay",
+            "trackIds": [],
+            "middle": true
+          }
+        }
+      ]
+    },
+    {
+      "type": "SyntenyTrack",
+      "trackId": "sv_G.barbadenseAD2_GB0249_HAU_GB249HAU_v1_vs_G.barbadenseAD2_3-79_HGSC_v1.1",
+      "name": "SV G.barbadenseAD2_GB0249_HAU_GB249HAU_v1 vs G.barbadenseAD2_3-79_HGSC_v1.1",
+      "assemblyNames": [
+        "G.barbadenseAD2_GB0249_HAU_GB249HAU_v1",
+        "G.barbadenseAD2_3-79_HGSC_v1.1"
+      ],
+      "adapter": {
+        "type": "PAFAdapter",
+        "pafLocation": {
+          "uri": "/jbrowse/large/G.barbadenseAD2_GB0249_HAU_GB249HAU_v1/G.barbadenseAD2_GB0249_HAU_GB249HAU_v1_vs_G.barbadenseAD2_3-79_HGSC_v1.1.paf.gz",
+          "locationType": "UriLocation"
+        },
+        "queryAssembly": "G.barbadenseAD2_GB0249_HAU_GB249HAU_v1",
+        "targetAssembly": "G.barbadenseAD2_3-79_HGSC_v1.1"
+      },
+      "displays": [
+        {
+          "type": "LinearSyntenyDisplay",
+          "configuration": {
+            "type": "LinearSyntenyDisplay",
+            "trackIds": [],
+            "middle": true
+          }
+        }
+      ]
+    },
+    {
+      "type": "SyntenyTrack",
+      "trackId": "sv_G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1_vs_G.barbadenseAD2_3-79_HGSC_v1.1",
+      "name": "SV G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1 vs G.barbadenseAD2_3-79_HGSC_v1.1",
+      "assemblyNames": [
+        "G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1",
+        "G.barbadenseAD2_3-79_HGSC_v1.1"
+      ],
+      "adapter": {
+        "type": "PAFAdapter",
+        "pafLocation": {
+          "uri": "/jbrowse/large/G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1/G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1_vs_G.barbadenseAD2_3-79_HGSC_v1.1.paf.gz",
+          "locationType": "UriLocation"
+        },
+        "queryAssembly": "G.barbadenseAD2_GB0660_HAU_GB-0660HAU_v1",
+        "targetAssembly": "G.barbadenseAD2_3-79_HGSC_v1.1"
+      },
+      "displays": [
+        {
+          "type": "LinearSyntenyDisplay",
+          "configuration": {
+            "type": "LinearSyntenyDisplay",
+            "trackIds": [],
+            "middle": true
+          }
+        }
+      ]
+    },
+    {
+      "type": "SyntenyTrack",
+      "trackId": "sv_G.barbadenseAD2_Pima90_HBAU_v1_vs_G.barbadenseAD2_3-79_HGSC_v1.1",
+      "name": "SV G.barbadenseAD2_Pima90_HBAU_v1 vs G.barbadenseAD2_3-79_HGSC_v1.1",
+      "assemblyNames": [
+        "G.barbadenseAD2_Pima90_HBAU_v1",
+        "G.barbadenseAD2_3-79_HGSC_v1.1"
+      ],
+      "adapter": {
+        "type": "PAFAdapter",
+        "pafLocation": {
+          "uri": "/jbrowse/large/G.barbadenseAD2_Pima90_HBAU_v1/G.barbadenseAD2_Pima90_HBAU_v1_vs_G.barbadenseAD2_3-79_HGSC_v1.1.paf.gz",
+          "locationType": "UriLocation"
+        },
+        "queryAssembly": "G.barbadenseAD2_Pima90_HBAU_v1",
+        "targetAssembly": "G.barbadenseAD2_3-79_HGSC_v1.1"
+      },
+      "displays": [
+        {
+          "type": "LinearSyntenyDisplay",
+          "configuration": {
+            "type": "LinearSyntenyDisplay",
+            "trackIds": [],
+            "middle": true
+          }
+        }
       ]
     }
   ]
