@@ -658,6 +658,29 @@ def _parse_extra(extra) -> dict:
         return {}
 
 
+def _sanitize_seq_id(text: str) -> str:
+    """按 WorkFile 的 ``tr '.*-' 'XXX'`` 规则净化序列 ID。
+
+    WorkFile 跑 eggNOG / InterProScan 前会把蛋白 FASTA **整体**（含表头）过一遍
+    ``tr '.*-' 'XXX'``——因为 CDS 翻译出的序列里残留 '.'（内部终止子）会让
+    DIAMOND 报错。所以注释结果里的 query ID 是「净化后」的名字：原 ID 中的
+    '.' / '-' / '*' 都被换成了 'X'（例如 ``Ghir_D13G009280.12`` ->
+    ``Ghir_D13G009280X12``）。库里存的是原名，导入时必须能反查。
+    """
+    return str(text or '').replace('.', 'X').replace('*', 'X').replace('-', 'X')
+
+
+def _sanitized_id_regex(text: str) -> str:
+    """把净化 ID 还原成匹配原名的正则（每个 'X' 匹配 '.'/'-'/'*'/'X'）。"""
+    import re
+
+    value = str(text or '')
+    if not value or 'X' not in value:
+        return ''
+    return '^' + ''.join('[.\\-*X]' if ch == 'X' else re.escape(ch)
+                          for ch in value) + '$'
+
+
 def _protein_to_base(protein_id: str) -> str:
     """蛋白 ID 去最后一个 .数字 版本后缀（Ghir_A01G013020.1 -> Ghir_A01G013020）。"""
     text = str(protein_id or '').strip()
@@ -765,6 +788,24 @@ def _resolve_gene(key, species_id=None) -> tuple[str | None, int | None]:
         row = _gene_by_transcript(candidate)
         if row:
             return row['geneid'], row['id']
+
+    # 净化 ID 反查（WorkFile 的 tr '.*-' 'XXX' 结果）：把 query 里的 'X'
+    # 还原成原 ID 里可能是 '.'/'-'/'*' 的位置，用正则反查原名。
+    for candidate in (text, _protein_to_base(text)):
+        pattern = _sanitized_id_regex(candidate)
+        if not pattern:
+            continue
+        row = (GeneMaster.objects.filter(geneid__regex=pattern)
+               .values('id', 'geneid').first())
+        if row:
+            return row['geneid'], row['id']
+        row = (TranscriptMaster.objects.filter(transcriptid__regex=pattern)
+               .values('id_id').first())
+        if row:
+            gid = GeneMaster.objects.filter(id=row['id_id']) \
+                .values('id', 'geneid').first()
+            if gid:
+                return gid['geneid'], gid['id']
     return _protein_to_base(text), None
 
 
@@ -803,17 +844,47 @@ def _resolve_genes_bulk(keys, genome_id=None) -> dict:
     for txid, gid in _qs_tx():
         tx_by_id[txid] = gid
 
+    # WorkFile 的注释结果里的 query 是「净化后」的 ID（'.'/'-'/'*' -> 'X'），
+    # 库里存原名，这里按「原名净化后」建反查索引。
+    san_gene: dict[str, list] = {}
+    for geneid, gid in gene_by_id.items():
+        san_gene.setdefault(_sanitize_seq_id(geneid), []).append((geneid, gid))
+    san_tx: dict[str, list] = {}
+    for txid, gid in tx_by_id.items():
+        san_tx.setdefault(_sanitize_seq_id(txid), []).append((txid, gid))
+
+    def _pick_sanitized(table: dict, candidate: str):
+        """净化索引取值；多个原名净化后同名时取「含更多 '.'」的那个。
+
+        '.' 是最常见的版本分隔符，优先它可以避免把注释挂到同名的另一个基因上；
+        仍并列时按原名字典序取第一个，保证结果确定。
+        """
+        items = table.get(candidate)
+        if not items:
+            return None
+        if len(items) == 1:
+            return items[0][1]
+        items = sorted(items, key=lambda kv: (-kv[0].count('.'), kv[0]))
+        return items[0][1]
+
     remaining = [k for k in keys if k not in out]
     for key in remaining:
         db_id = None
-        for candidate in (key, _protein_to_base(key)):
+        candidates = (key, _protein_to_base(key))
+        for candidate in candidates:
             db_id = gene_by_id.get(candidate)
             if db_id is None:
-                tx_gid = tx_by_id.get(candidate)
-                if tx_gid is not None:
-                    db_id = tx_gid
+                db_id = tx_by_id.get(candidate)
             if db_id is not None:
                 break
+        if db_id is None:
+            # 净化 ID 反查（WorkFile 的 tr '.*-' 'XXX' 结果）
+            for candidate in candidates:
+                db_id = _pick_sanitized(san_gene, candidate)
+                if db_id is None:
+                    db_id = _pick_sanitized(san_tx, candidate)
+                if db_id is not None:
+                    break
         out[key] = (_protein_to_base(key), db_id)
     return out
 

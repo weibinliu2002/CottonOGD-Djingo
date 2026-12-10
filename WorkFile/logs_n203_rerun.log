@@ -1,0 +1,42 @@
+Assuming unrestricted shared filesystem usage.
+host: lyserver
+Building DAG of jobs...
+Using shell: /usr/bin/bash
+Provided cores: 120
+Rules claiming more threads will be scaled down.
+Job stats:
+job                      count
+---------------------  -------
+validate_input               1
+prepare_gff                  1
+extract_sequences            1
+longest_cds                  1
+longest_mrna                 1
+longest_protein              1
+split_flanks                 1
+check_longest                1
+prepare_synteny_input        1
+publish                      1
+run_itak                     1
+run_uniprot                  1
+build_blast_db               1
+jbrowse                      1
+parse_itak                   1
+run_synteny                  4
+total                       19
+
+Select jobs to execute...
+Execute 1 jobs...
+
+[Thu Dec 10 17:52:30 2026]
+localrule validate_input:
+    input: /data/web/CottonOGD/OGD/WorkFile/data/species/G.hirsutumAD1_N203_CRI_v1/genome.fasta, /data/web/CottonOGD/OGD/WorkFile/data/species/G.hirsutumAD1_N203_CRI_v1/genes.gff3, /data/web/CottonOGD/OGD/WorkFile/data/species/G.hirsutumAD1_N203_CRI_v1/metadata.yaml
+    output: /data/web/CottonOGD/OGD/WorkFile/results/genome/G.hirsutumAD1_N203_CRI_v1/validated/validation.json, /data/web/CottonOGD/OGD/WorkFile/results/genome/G.hirsutumAD1_N203_CRI_v1/validated/validation.done
+    jobid: 5
+    reason: Updated input files: /data/web/CottonOGD/OGD/WorkFile/data/species/G.hirsutumAD1_N203_CRI_v1/genes.gff3
+    wildcards: species=G.hirsutumAD1_N203_CRI_v1
+    resources: tmpdir=/data/tmp, mem_mb=2000, mem=2 GB, mem_mib=1908
+Will exit after finishing currently running jobs (scheduler).
+Will exit after finishing currently running jobs (scheduler).
+[WARNING] GFF has 68 feature(s) on 6 seqid(s) absent from genome FASTA; they will be dropped: ptg000115l, ptg000183l, ptg000297l, ptg000306l, ptg000325l, ptg000350l
+[OK] G.hirsutumAD1_N203_CRI_v1: 97 sequences, 2301636831 bp; 80620 genes, 80620 transcripts

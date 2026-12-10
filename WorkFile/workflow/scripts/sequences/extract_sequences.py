@@ -4,7 +4,9 @@
 Outputs (same names as the legacy pipeline):
   mrna.fa, cdna.fa, cds.fa, pro.fa, gene_genome.fa, span20000.fa
 
-The four gffread commands mirror Script/snakemake/Snakefile's extract_* rules.
+The four sequence types mirror Script/snakemake/Snakefile's extract_* rules,
+but are produced by a single gffread invocation (-u -w -x -y together). A
+type with a user-supplied FASTA skips its flag and is copied instead.
 gene_genome.fa mirrors Script/snakemake/extract_seq.R (Name > ID > Parent).
 span20000.fa is produced by gffread -u --w-add 20000 and split later by
 split_flanks.py.
@@ -58,14 +60,14 @@ def write_fasta(path, records):
                 out.write(seq[i:i + 60] + "\n")
 
 
-def copy_or_extract(provided, target, cmd):
-    """Use a user-supplied FASTA when present, otherwise run gffread."""
-    if provided and os.path.exists(provided):
-        print(f"[INFO] using supplied file: {provided}")
-        if os.path.abspath(provided) != os.path.abspath(target):
-            shutil.copyfile(provided, target)
-        return
-    run(cmd)
+def use_supplied(provided, target):
+    """Copy a user-supplied FASTA to its target; return True if it was used."""
+    if not (provided and os.path.exists(provided)):
+        return False
+    print(f"[INFO] using supplied file: {provided}")
+    if os.path.abspath(provided) != os.path.abspath(target):
+        shutil.copyfile(provided, target)
+    return True
 
 
 def gene_records(gff_path, genome):
@@ -128,11 +130,20 @@ def main():
     pro = p("pro.fa")
     span = p("span20000.fa")
 
+    # 一次 gffread 同时产出 -u/-w/-x/-y；某个类型已有自带 FASTA 时跳过该 flag
+    # （gffread 不接受同一 flag 指向多个文件，所以分开收集后只跑一次）。
     base = [args.gffread, "-E", args.gff, "-g", args.genome, "--w-nocds"]
-    copy_or_extract(args.transcripts, mrna, base + ["-u", mrna])
-    run(base + ["-w", cdna])
-    copy_or_extract(args.cds, cds, base + ["-x", cds])
-    copy_or_extract(args.protein, pro, base + ["-y", pro])
+    flags = []
+    for provided, target, flag in (
+        (args.transcripts, mrna, "-u"),
+        (None, cdna, "-w"),
+        (args.cds, cds, "-x"),
+        (args.protein, pro, "-y"),
+    ):
+        if not use_supplied(provided, target):
+            flags += [flag, target]
+    if flags:
+        run(base + flags)
 
     # gffread --w-add adds N bases on both sides of every transcript, in the
     # transcript's orientation. split_flanks.py splits the two ends.

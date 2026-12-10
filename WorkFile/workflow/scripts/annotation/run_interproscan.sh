@@ -16,10 +16,12 @@ DATADIR="${5:-/data/wbliu/soft/interproscan6/data}"
 MAIN_NF="${MAIN_NF:-/data/wbliu/soft/interproscan6/main.nf}"
 
 mkdir -p "$OUTDIR"
+OUTDIR="$(cd "$OUTDIR" && pwd)"
 cd "$OUTDIR"
 
-# nextflow's `params { outdir: Path }` block resolves the (relative) --outdir
-# at parse time and aborts when the directory does not exist yet.
+# nextflow 的 `params { outdir: Path }` 会在解析阶段解析该路径，目录必须已存在；
+# 传绝对路径，产物（<prefix>.tsv/.gff3/.xml）直接写进本物种的 interproscan 目录，
+# 不再经过 results/ 中转。
 
 nextflow run "$MAIN_NF" \
     -profile docker \
@@ -27,7 +29,7 @@ nextflow run "$MAIN_NF" \
     --input "$PROTEINS" \
     --formats xml,gff3,tsv \
     --no-matches-api \
-    --outdir $OUTDIR \
+    --outdir "$OUTDIR" \
     --outprefix "$PREFIX" \
     --skip-interpro-version-check \
     -resume \

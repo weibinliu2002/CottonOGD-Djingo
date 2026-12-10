@@ -21,6 +21,28 @@
           }
         }
       }
+    },
+    {
+      "name": "G.thurberiD1-35_ISU_v1",
+      "sequence": {
+        "type": "ReferenceSequenceTrack",
+        "trackId": "G.thurberiD1-35_ISU_v1-ReferenceSequenceTrack",
+        "adapter": {
+          "type": "BgzipFastaAdapter",
+          "fastaLocation": {
+            "uri": "/jbrowse/large/G.thurberiD1-35_ISU_v1/G.thurberiD1-35_ISU_v1.genome.fa.gz",
+            "locationType": "UriLocation"
+          },
+          "faiLocation": {
+            "uri": "/jbrowse/large/G.thurberiD1-35_ISU_v1/G.thurberiD1-35_ISU_v1.genome.fa.gz.fai",
+            "locationType": "UriLocation"
+          },
+          "gziLocation": {
+            "uri": "/jbrowse/large/G.thurberiD1-35_ISU_v1/G.thurberiD1-35_ISU_v1.genome.fa.gz.gzi",
+            "locationType": "UriLocation"
+          }
+        }
+      }
     }
   ],
   "configuration": {},
@@ -195,6 +217,34 @@
       },
       "assemblyNames": [
         "G.thurberiD1-5_CRI_v1"
+      ]
+    },
+    {
+      "type": "SyntenyTrack",
+      "trackId": "sv_G.thurberiD1-5_CRI_v1_vs_G.thurberiD1-35_ISU_v1",
+      "name": "SV G.thurberiD1-5_CRI_v1 vs G.thurberiD1-35_ISU_v1",
+      "assemblyNames": [
+        "G.thurberiD1-5_CRI_v1",
+        "G.thurberiD1-35_ISU_v1"
+      ],
+      "adapter": {
+        "type": "PAFAdapter",
+        "pafLocation": {
+          "uri": "/jbrowse/large/G.thurberiD1-5_CRI_v1/G.thurberiD1-5_CRI_v1_vs_G.thurberiD1-35_ISU_v1.paf.gz",
+          "locationType": "UriLocation"
+        },
+        "queryAssembly": "G.thurberiD1-5_CRI_v1",
+        "targetAssembly": "G.thurberiD1-35_ISU_v1"
+      },
+      "displays": [
+        {
+          "type": "LinearSyntenyDisplay",
+          "configuration": {
+            "type": "LinearSyntenyDisplay",
+            "trackIds": [],
+            "middle": true
+          }
+        }
       ]
     }
   ]
